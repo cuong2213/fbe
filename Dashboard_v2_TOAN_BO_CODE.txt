@@ -1,0 +1,3116 @@
+DASHBOARD v2 - TANG TOC + BO LOC RIENG CHO TUNG BIEU DO
+Dua tren: cuong2213/fbe / TOAN_BO_CODE_VA_HUONG_DAN_Dashboard.txt (phien ban 22/11/2026)
+
+====================================================================================================
+TOM TAT THAY DOI
+====================================================================================================
+1) BO LOC: bo loc chung (hang 5) da xoa. Moi bieu do / bang co thanh loc rieng (hang xam = ten, hang vang = gia tri)
+   ngay tren khoi do: From, To, Model, Shift, Defect Type, Cell ID (rieng khoi Trend theo Defect Type co them Top N).
+   Doi bo loc cua khoi nao thi CHI khoi do tinh lai.
+   12 khoi: KPI | Trend ngay/ca | Trend Defect Type | Defect Summary | By Shift | By Model | Bieu do tron |
+            Ti le loi/xe | Theo mau son | Ma tran Defect x Model | Heatmap (mapping) | Defect Detail.
+2) MAPPING (Vehicle Heatmap): chi 1 thanh loc rieng cho ca vung (khong loc tung Model / tung hinh xe).
+3) TANG TOC:
+   - tblDefects chi doc + parse MOT LAN vao mang (cache); Model/Shift/Defect/Cell/VIN/Mau doi sang ma so nguyen,
+     loc bang so sanh so nguyen, khong dung Dictionary cho tung dong.
+   - Truoc day moi lan doi bo loc: doc + gop lai TOAN BO du lieu, ve lai 8 bieu do + 4 bang + heatmap, quet du lieu 2 lan cho bang Detail.
+     Gio: chi khoi bi doi bo loc duoc tinh, du lieu quet 1 lan tren mang da parse.
+   - Dropdown bo loc dung ten dong (dlModels...) - khong ghi lai Validation moi lan cap nhat.
+   - Tat tinh toan tu dong cua Excel trong luc cap nhat.
+   - Heatmap khong chup lai hinh xe khi doi bo loc (chi khi bam REFRESH).
+   - Bang Detail: doc cot Inspector/Description 1 lan, xoa vung cu theo dong that su dung.
+   (He so tang toc phu thuoc luong du lieu va so khoi; hay do thuc te tren file cua ban.)
+
+====================================================================================================
+CACH CAI DAT (8 khoi cu -> 5 khoi thay doi, 3 khoi giu nguyen)
+====================================================================================================
+GIU NGUYEN (khong dung vao): ThisWorkbook, Sheet1 (MAP_VEHICLE), Module1 (modVehicleMapping).
+THAY TOAN BO (Ctrl+A -> Delete -> dan code moi):
+   Module2 (modDashCommon)  <- KHOI 1 ben duoi
+   Module3 (modDashData)    <- KHOI 2
+   Module4 (modDashDisplay) <- KHOI 3
+   Module5 (modDashboard)   <- KHOI 4     (ten module PHAI la modDashboard vi nut bam goi "modDashboard.RefreshDashboard")
+   Sheet8  (Dashboard)      <- KHOI 5
+Cac buoc:
+   a) Sao luu file .xlsm.
+   b) Dan du 5 khoi roi moi Debug > Compile VBAProject.
+   c) Chay InitializeDashboard (dung lai bo cuc Dashboard: bo cuc moi khac bo cuc cu, bo loc dat lai; DATABASE khong bi anh huong).
+   d) Bam REFRESH DASHBOARD de ve heatmap.
+Luu y:
+   - Neu sua tay du lieu trong DATABASE (khong qua nut SAVE) ma so dong khong doi -> bam REFRESH de doc lai.
+     SAVE moi them dong thi tu nhan ra (so dong thay doi).
+   - Muon doi vi tri/kich thuoc cac khoi: sua hang so o dau Module2 (BlockLabelRow, RNG_*, ROW_*) roi chay lai InitializeDashboard.
+   - Vung heatmap = hang 105..130 (HM_FIRST_ROW .. ROW_HM_END trong Module2); can cao hon thi tang ROW_HM_END
+     va doi cac hang sau (ROW_DT_TITLE, ROW_DT_HDR, ROW_DT_FIRST, BlockLabelRow cua BLK_DETAIL).
+   - Nut EXPORT PDF, lich chon ngay (bam vao o From/To cua bat ky khoi nao), Config, mau Defect Type: giu nhu cu.
+
+====================================================================================================
+KHOI 1/5: Module2 (modDashCommon)
+====================================================================================================
+>>>>>>>>>>>>>>>>>>>>>>>>>>> BAT DAU CODE KHOI 1/5 >>>>>>>>>>>>>>>>>>>>>>>>>>>
+Option Explicit
+'=====================================================================
+' DASHBOARD - TIEN ICH DUNG CHUNG (hang so bo cuc, Config, mau, sap xep)
+' Khong dung UserForm. Chuoi hien thi tieng Viet KHONG DAU.
+' v2: moi bieu do / bang co BO LOC RIENG (khong con bo loc chung).
+'     Vi tri tung khoi + thanh loc cua khoi khai bao o day.
+'=====================================================================
+
+Public Const SH_DASH As String = "Dashboard"
+Public Const SH_CFG As String = "Config"
+Public Const SH_CALC As String = "DASH_CALC"
+
+Public Const TBL_DSET As String = "tblDashSettings"
+Public Const TBL_DCOL As String = "tblDefectColors"
+
+'--- Cac KHOI tren Dashboard (moi khoi co 1 thanh loc rieng: hang nhan + hang gia tri) ---
+Public Const BLK_KPI As Long = 1
+Public Const BLK_TRSHIFT As Long = 2          'Trend theo ngay + ca
+Public Const BLK_TRDEF As Long = 3            'Trend theo Defect Type (co them Top N)
+Public Const BLK_SUMMARY As Long = 4          'Bang Defect Summary
+Public Const BLK_BYSHIFT As Long = 5          'Bieu do theo ca
+Public Const BLK_BYMODEL As Long = 6          'Bieu do theo Model
+Public Const BLK_PIE As Long = 7              'Bieu do tron
+Public Const BLK_RATE As Long = 8             'Ti le loi / xe theo ngay
+Public Const BLK_COLOR As Long = 9            'Theo mau son
+Public Const BLK_MATRIX As Long = 10          'Ma tran Defect Type x Model
+Public Const BLK_HEAT As Long = 11            'Vehicle Heatmap (mapping): 1 bo loc cho ca vung
+Public Const BLK_DETAIL As Long = 12          'Bang Defect Detail
+Public Const BLK_COUNT As Long = 12
+
+'--- Thu tu o loc trong thanh loc cua 1 khoi (cot dau + offset) ---
+Public Const FLD_FROM As Long = 0
+Public Const FLD_TO As Long = 1
+Public Const FLD_MODEL As Long = 2
+Public Const FLD_SHIFT As Long = 3
+Public Const FLD_DEF As Long = 4
+Public Const FLD_CELL As Long = 5
+Public Const FLD_TOPN As Long = 6             'chi khoi BLK_TRDEF
+
+'--- O KPI ---
+Public Const KPI1_VAL As String = "A9"
+Public Const KPI1_SUB As String = "A11"
+Public Const KPI2_VAL As String = "D9"
+Public Const KPI2_SUB As String = "D11"
+Public Const KPI3_VAL As String = "H9"
+Public Const KPI3_SUB As String = "H11"
+Public Const KPI4_VAL As String = "L9"
+Public Const KPI4_SUB As String = "L11"
+
+'--- Hang cac bang tren Dashboard ---
+Public Const ROW_SUM_TITLE As Long = 31
+Public Const ROW_SUM_HDR As Long = 34
+Public Const ROW_SUM_FIRST As Long = 35
+Public Const SUM_MAXROWS As Long = 12
+Public Const ROW_MX_TITLE As Long = 83
+Public Const ROW_MX_HDR As Long = 86
+Public Const ROW_MX_FIRST As Long = 87
+Public Const MX_MAXROWS As Long = 12
+Public Const ROW_HM_TITLE As Long = 101
+Public Const ROW_HM_NOTE As Long = 104
+Public Const HM_FIRST_ROW As Long = 105       'hang dau vung Vehicle Heatmap
+Public Const ROW_HM_END As Long = 130         'hang cuoi vung Vehicle Heatmap
+Public Const ROW_DT_TITLE As Long = 131
+Public Const ROW_DT_HDR As Long = 134
+Public Const ROW_DT_FIRST As Long = 135
+
+'--- Vung dat bieu do ---
+Public Const RNG_TRSHIFT As String = "A15:G29"
+Public Const RNG_TRDEF As String = "H15:N29"
+Public Const RNG_BYSHIFT As String = "H34:N47"
+Public Const RNG_BYMODEL As String = "A51:G64"
+Public Const RNG_PIE As String = "H51:N64"
+Public Const RNG_RATE As String = "A68:G81"
+Public Const RNG_COLOR As String = "H68:N81"
+
+Public gDashStep As String          'buoc dang chay (hien trong thong bao loi)
+Public gDefColors As Object         'DefectType -> RGB (doc tu Config > tblDefectColors)
+
+Private mDepth As Long
+Private mSU As Boolean
+Private mEV As Boolean
+Private mCalc As Long
+
+'=====================================================================
+' Vi tri thanh loc cua tung khoi
+'=====================================================================
+Public Function BlockLabelRow(ByVal b As Long) As Long
+    'Hang NHAN cua thanh loc; hang GIA TRI = hang nhan + 1
+    Select Case b
+        Case BLK_KPI: BlockLabelRow = 4
+        Case BLK_TRSHIFT, BLK_TRDEF: BlockLabelRow = 13
+        Case BLK_SUMMARY, BLK_BYSHIFT: BlockLabelRow = 32
+        Case BLK_BYMODEL, BLK_PIE: BlockLabelRow = 49
+        Case BLK_RATE, BLK_COLOR: BlockLabelRow = 66
+        Case BLK_MATRIX: BlockLabelRow = 84
+        Case BLK_HEAT: BlockLabelRow = 102
+        Case BLK_DETAIL: BlockLabelRow = 132
+    End Select
+End Function
+
+Public Function BlockFirstCol(ByVal b As Long) As Long
+    Select Case b
+        Case BLK_TRDEF, BLK_BYSHIFT, BLK_PIE, BLK_COLOR: BlockFirstCol = 8      'cot H
+        Case Else: BlockFirstCol = 1                                            'cot A
+    End Select
+End Function
+
+Public Function BlockFieldCount(ByVal b As Long) As Long
+    If b = BLK_TRDEF Then BlockFieldCount = 7 Else BlockFieldCount = 6
+End Function
+
+Public Function BlockName(ByVal b As Long) As String
+    Select Case b
+        Case BLK_KPI: BlockName = "KPI"
+        Case BLK_TRSHIFT: BlockName = "Trend theo ngay/ca"
+        Case BLK_TRDEF: BlockName = "Trend theo Defect Type"
+        Case BLK_SUMMARY: BlockName = "Defect Summary"
+        Case BLK_BYSHIFT: BlockName = "Defect by Shift"
+        Case BLK_BYMODEL: BlockName = "Defect by Model"
+        Case BLK_PIE: BlockName = "Bieu do tron"
+        Case BLK_RATE: BlockName = "Ti le loi / xe"
+        Case BLK_COLOR: BlockName = "Theo mau son"
+        Case BLK_MATRIX: BlockName = "Ma tran Defect x Model"
+        Case BLK_HEAT: BlockName = "Vehicle Heatmap"
+        Case BLK_DETAIL: BlockName = "Defect Detail"
+    End Select
+End Function
+
+Public Function FilterCell(ByVal ws As Worksheet, ByVal b As Long, ByVal fld As Long) As Range
+    Set FilterCell = ws.Cells(BlockLabelRow(b) + 1, BlockFirstCol(b) + fld)
+End Function
+
+'=====================================================================
+' Sheet / Table
+'=====================================================================
+Public Function DashSheetExists(ByVal sheetName As String) As Boolean
+    Dim ws As Worksheet
+    For Each ws In ThisWorkbook.Worksheets
+        If StrComp(ws.Name, sheetName, vbTextCompare) = 0 Then DashSheetExists = True: Exit Function
+    Next ws
+End Function
+
+Public Function DashSheet(ByVal sheetName As String) As Worksheet
+    If Not DashSheetExists(sheetName) Then
+        Err.Raise vbObjectError + 701, "DashSheet", "Khong tim thay sheet '" & sheetName & "'. Hay chay InitializeDashboard."
+    End If
+    Set DashSheet = ThisWorkbook.Worksheets(sheetName)
+End Function
+
+Public Function DashTryTable(ByVal sheetName As String, ByVal tableName As String) As ListObject
+    On Error Resume Next
+    Set DashTryTable = ThisWorkbook.Worksheets(sheetName).ListObjects(tableName)
+    On Error GoTo 0
+End Function
+
+Public Function DashTable(ByVal sheetName As String, ByVal tableName As String) As ListObject
+    Set DashTable = DashTryTable(sheetName, tableName)
+    If DashTable Is Nothing Then
+        Err.Raise vbObjectError + 702, "DashTable", "Khong tim thay bang '" & tableName & "' tren sheet '" & sheetName & "'."
+    End If
+End Function
+
+Public Function DashColIndex(ByVal lo As ListObject, ByVal colName As String, Optional ByVal required As Boolean = True) As Long
+    Dim lc As ListColumn
+    For Each lc In lo.ListColumns
+        If StrComp(lc.Name, colName, vbTextCompare) = 0 Then DashColIndex = lc.Index: Exit Function
+    Next lc
+    If required Then
+        Err.Raise vbObjectError + 703, "DashColIndex", "Bang '" & lo.Name & "' thieu cot '" & colName & "'."
+    End If
+End Function
+
+Public Function DashEnsureTable(ByVal ws As Worksheet, ByVal tblName As String, ByVal topLeft As String, _
+                                ByVal headers As Variant, Optional ByVal rowsData As Variant) As ListObject
+    Dim lo As ListObject, i As Long, j As Long, nCols As Long, nRows As Long, rng As Range
+    On Error Resume Next
+    Set lo = ws.ListObjects(tblName)
+    On Error GoTo 0
+    If Not lo Is Nothing Then Set DashEnsureTable = lo: Exit Function
+
+    nCols = UBound(headers) - LBound(headers) + 1
+    nRows = 1
+    If Not IsMissing(rowsData) Then nRows = UBound(rowsData) - LBound(rowsData) + 1
+    Set rng = ws.Range(topLeft).Resize(nRows + 1, nCols)
+    For j = 0 To nCols - 1
+        rng.Cells(1, j + 1).Value = headers(LBound(headers) + j)
+    Next j
+    If Not IsMissing(rowsData) Then
+        For i = 0 To nRows - 1
+            For j = 0 To nCols - 1
+                rng.Cells(i + 2, j + 1).Value = rowsData(LBound(rowsData) + i)(j)
+            Next j
+        Next i
+    End If
+    Set lo = ws.ListObjects.Add(xlSrcRange, rng, , xlYes)
+    lo.Name = tblName
+    lo.TableStyle = "TableStyleMedium2"
+    Set DashEnsureTable = lo
+End Function
+
+'=====================================================================
+' Trang thai Excel (nhanh + khoi phuc). v2: tat luon tinh toan tu dong khi dang cap nhat.
+'=====================================================================
+Public Sub FastOn()
+    If mDepth = 0 Then
+        mSU = Application.ScreenUpdating
+        mEV = Application.EnableEvents
+        mCalc = Application.Calculation
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+        Application.Calculation = xlCalculationManual
+    End If
+    mDepth = mDepth + 1
+End Sub
+
+Public Sub FastOff()
+    If mDepth = 0 Then Exit Sub
+    mDepth = mDepth - 1
+    If mDepth = 0 Then
+        If mCalc <> 0 Then Application.Calculation = mCalc
+        Application.EnableEvents = mEV
+        Application.ScreenUpdating = mSU
+    End If
+End Sub
+
+Public Sub ForceRestoreApp()
+    'Dung khi VBA bi reset giua chung va Excel con bi tat Events / ScreenUpdating / tinh toan
+    mDepth = 0
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    If Application.Calculation = xlCalculationManual Then Application.Calculation = xlCalculationAutomatic
+    Application.StatusBar = False
+End Sub
+
+'=====================================================================
+' Dictionary va tong hop
+'=====================================================================
+Public Function NewDict() As Object
+    Dim d As Object
+    Set d = CreateObject("Scripting.Dictionary")
+    d.CompareMode = 1                    'vbTextCompare
+    Set NewDict = d
+End Function
+
+Public Sub AddTo(ByVal d As Object, ByVal k As String, ByVal v As Double)
+    If d.Exists(k) Then
+        d(k) = CDbl(d(k)) + v
+    Else
+        d.Add k, v
+    End If
+End Sub
+
+Public Function SortDictKeys(ByVal d As Object, ByRef ks() As String, ByRef vs() As Double, ByVal descending As Boolean) As Long
+    'Sap xep khoa theo gia tri (giam dan neu descending), bang nhau thi theo ten tang dan. Tra ve so phan tu.
+    Dim n As Long, i As Long, j As Long, k As Variant, tk As String, tv As Double, moveIt As Boolean
+    n = d.Count
+    If n = 0 Then
+        ReDim ks(1 To 1): ReDim vs(1 To 1)
+        Exit Function
+    End If
+    ReDim ks(1 To n): ReDim vs(1 To n)
+    i = 0
+    For Each k In d.Keys
+        i = i + 1
+        ks(i) = CStr(k)
+        vs(i) = CDbl(d(k))
+    Next k
+    For i = 2 To n
+        tk = ks(i): tv = vs(i)
+        j = i - 1
+        Do While j >= 1
+            If vs(j) = tv Then
+                moveIt = (StrComp(ks(j), tk, vbTextCompare) > 0)
+            ElseIf descending Then
+                moveIt = (vs(j) < tv)
+            Else
+                moveIt = (vs(j) > tv)
+            End If
+            If Not moveIt Then Exit Do
+            ks(j + 1) = ks(j): vs(j + 1) = vs(j)
+            j = j - 1
+        Loop
+        ks(j + 1) = tk: vs(j + 1) = tv
+    Next i
+    SortDictKeys = n
+End Function
+
+'=====================================================================
+' Config
+'=====================================================================
+Public Function CfgValue(ByVal settingName As String, ByVal defVal As Variant) As Variant
+    Dim lo As ListObject, i As Long
+    CfgValue = defVal
+    Set lo = DashTryTable(SH_CFG, TBL_DSET)
+    If lo Is Nothing Then Exit Function
+    If lo.DataBodyRange Is Nothing Then Exit Function
+    For i = 1 To lo.DataBodyRange.Rows.Count
+        If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(i, 1).Value)), settingName, vbTextCompare) = 0 Then
+            If Len(Trim$(CStr(lo.DataBodyRange.Cells(i, 2).Value))) > 0 Then CfgValue = lo.DataBodyRange.Cells(i, 2).Value
+            Exit Function
+        End If
+    Next i
+End Function
+
+'=====================================================================
+' Mau theo Defect Type (Config > tblDefectColors, tu them loai loi moi)
+'=====================================================================
+Public Function PaletteColor(ByVal i As Long) As Long
+    Dim p As Variant
+    p = Array(RGB(31, 119, 180), RGB(255, 127, 14), RGB(44, 160, 44), RGB(214, 39, 40), RGB(148, 103, 189), _
+              RGB(140, 86, 75), RGB(227, 119, 194), RGB(127, 127, 127), RGB(188, 189, 34), RGB(23, 190, 207), _
+              RGB(0, 0, 128), RGB(255, 192, 0))
+    PaletteColor = CLng(p(i Mod (UBound(p) + 1)))
+End Function
+
+Public Sub SyncDefectColors(ByVal names As Object)
+    Dim lo As ListObject, i As Long, nm As String, clr As Long, k As Variant, r As ListRow
+    Dim body As Range, emptyRow As Long
+    Set gDefColors = NewDict()
+    Set lo = DashTryTable(SH_CFG, TBL_DCOL)
+    If lo Is Nothing Then Exit Sub
+
+    If Not lo.DataBodyRange Is Nothing Then
+        Set body = lo.DataBodyRange
+        For i = 1 To body.Rows.Count
+            nm = Trim$(CStr(body.Cells(i, 1).Value))
+            If Len(nm) > 0 Then
+                If Not gDefColors.Exists(nm) Then
+                    clr = body.Cells(i, 2).Interior.Color
+                    If clr = 16777215 Then                   'chua gan mau -> gan mau mac dinh
+                        clr = PaletteColor(gDefColors.Count)
+                        body.Cells(i, 2).Interior.Color = clr
+                    End If
+                    gDefColors.Add nm, clr
+                End If
+            End If
+        Next i
+    End If
+
+    For Each k In names.Keys
+        nm = CStr(k)
+        If Not gDefColors.Exists(nm) Then
+            clr = PaletteColor(gDefColors.Count)
+            emptyRow = 0
+            If Not lo.DataBodyRange Is Nothing Then
+                For i = 1 To lo.DataBodyRange.Rows.Count
+                    If Len(Trim$(CStr(lo.DataBodyRange.Cells(i, 1).Value))) = 0 Then emptyRow = i: Exit For
+                Next i
+            End If
+            If emptyRow > 0 Then
+                lo.DataBodyRange.Cells(emptyRow, 1).Value = nm
+                lo.DataBodyRange.Cells(emptyRow, 2).Interior.Color = clr
+            Else
+                Set r = lo.ListRows.Add
+                r.Range.Cells(1, 1).Value = nm
+                r.Range.Cells(1, 2).Interior.Color = clr
+            End If
+            gDefColors.Add nm, clr
+        End If
+    Next k
+End Sub
+
+Public Function DefectColor(ByVal defName As String) As Long
+    If gDefColors Is Nothing Then Set gDefColors = NewDict()
+    If gDefColors.Exists(defName) Then
+        DefectColor = CLng(gDefColors(defName))
+    Else
+        DefectColor = RGB(127, 127, 127)
+    End If
+End Function
+<<<<<<<<<<<<<<<<<<<<<<<<<<< HET CODE KHOI 1/5 <<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+====================================================================================================
+KHOI 2/5: Module3 (modDashData)
+====================================================================================================
+>>>>>>>>>>>>>>>>>>>>>>>>>>> BAT DAU CODE KHOI 2/5 >>>>>>>>>>>>>>>>>>>>>>>>>>>
+Option Explicit
+'=====================================================================
+' DASHBOARD - DU LIEU (v2, tang toc)
+' Y tuong:
+'  1) tblDefects chi duoc doc + parse MOT LAN vao cac mang (cache). Chi doc lai khi so dong doi / bam REFRESH.
+'  2) Ten Model/Shift/Defect/Cell/VIN/Mau duoc doi sang ma so (id) -> so sanh bang so nguyen, khong dung Dictionary tung dong.
+'  3) Moi KHOI tren Dashboard co bo loc rieng (TFilter) va tu quet cache cua minh.
+' Khong sua du lieu nguon. Chuoi hien thi tieng Viet KHONG DAU.
+'=====================================================================
+
+Public Type TFilter
+    f As Long          'tu ngay (serial)
+    t As Long          'den ngay
+    pf As Long         'ky truoc: tu
+    pt As Long         'ky truoc: den
+    md As Long         'id Model   (-1 = tat ca, -2 = khong co trong du lieu)
+    sh As Long         'id Shift
+    df As Long         'id Defect Type
+    cl As Long         'id Cell
+    topN As Long
+End Type
+
+Public gDashDirty As Boolean               'dat True neu muon ep doc lai du lieu o lan cap nhat ke tiep
+Public gCacheRebuilt As Boolean            'True neu lan EnsureCache gan nhat vua doc lai du lieu
+
+Public rRows As Long                       'so dong du lieu doc duoc
+Public rSkipped As Long                    'so dong khong hop le bi bo qua
+Public rFirstBad As Long                   'so dong Excel dau tien bi loi
+Public rDetailN As Long                    'so dong dang hien o bang chi tiet
+
+'--- Cache (1 phan tu = 1 dong hop le) ---
+Public c_N As Long
+Public c_SD() As Long                      'ShiftDate (serial)
+Public c_Sh() As Long                      'id ca
+Public c_Md() As Long                      'id Model
+Public c_Vn() As Long                      'id VIN
+Public c_Df() As Long                      'id Defect Type
+Public c_Cl() As Long                      'id Cell
+Public c_Co() As Long                      'id mau son
+Public c_X() As Long                       'cot Grid (0 = khong co)
+Public c_Y() As Long                       'hang Grid (0 = khong co)
+Public c_Row() As Long                     'chi so dong trong bang tblDefects
+Public c_Q() As Double                     'so loi cua dong (Qty hoac 1 neu CountMode = Records)
+Public c_DT() As Double                    'DateTime (serial, 0 neu khong co)
+
+Public nmModel() As String, nModel As Long
+Public nmShift() As String, nShift As Long
+Public nmDef() As String, nDef As Long
+Public nmCell() As String, nCell As Long
+Public nmColor() As String, nColor As Long
+Public nmVin() As String, nVin As Long
+Public cellKey() As Double                 'khoa sap xep Cell (hang*10000 + cot)
+
+Private dModel As Object, dShift As Object, dDef As Object, dCell As Object, dColor As Object, dVin As Object
+Private mReady As Boolean
+Private mSrcRows As Long
+Private mRec As Boolean
+Private mcDT As Long, mcSD As Long, mcSh As Long, mcMd As Long, mcVn As Long, mcDf As Long
+Private mcCl As Long, mcX As Long, mcY As Long, mcQty As Long, mcCo As Long
+
+'=====================================================================
+' Ma so cho ten
+'=====================================================================
+Private Function IdOf(ByVal d As Object, ByRef nm() As String, ByRef cnt As Long, ByVal key As String) As Long
+    If d.Exists(key) Then
+        IdOf = CLng(d(key))
+    Else
+        cnt = cnt + 1
+        If cnt > UBound(nm) Then ReDim Preserve nm(1 To cnt * 2)
+        nm(cnt) = key
+        d.Add key, cnt
+        IdOf = cnt
+    End If
+End Function
+
+Private Function CellSortKey(ByVal x As Variant, ByVal y As Variant) As Double
+    CellSortKey = 99999999
+    If IsEmpty(x) Or IsEmpty(y) Or IsError(x) Or IsError(y) Then Exit Function
+    If IsNumeric(x) And IsNumeric(y) Then CellSortKey = CDbl(y) * 10000# + CDbl(x)
+End Function
+
+Private Sub ResetCache()
+    c_N = 0
+    ReDim c_SD(1 To 1): ReDim c_Sh(1 To 1): ReDim c_Md(1 To 1): ReDim c_Vn(1 To 1)
+    ReDim c_Df(1 To 1): ReDim c_Cl(1 To 1): ReDim c_Co(1 To 1): ReDim c_X(1 To 1)
+    ReDim c_Y(1 To 1): ReDim c_Row(1 To 1): ReDim c_Q(1 To 1): ReDim c_DT(1 To 1)
+    ReDim nmModel(1 To 16): ReDim nmShift(1 To 16): ReDim nmDef(1 To 16)
+    ReDim nmCell(1 To 16): ReDim nmColor(1 To 16): ReDim nmVin(1 To 16): ReDim cellKey(1 To 16)
+    nModel = 0: nShift = 0: nDef = 0: nCell = 0: nColor = 0: nVin = 0
+    Set dModel = NewDict(): Set dShift = NewDict(): Set dDef = NewDict()
+    Set dCell = NewDict(): Set dColor = NewDict(): Set dVin = NewDict()
+    rRows = 0: rSkipped = 0: rFirstBad = 0
+End Sub
+
+'=====================================================================
+' Bo loc cua tung khoi
+'=====================================================================
+Private Function FilterText(ByVal v As Variant) As String
+    Dim s As String
+    If IsError(v) Then Exit Function
+    s = Trim$(CStr(v))
+    If LCase$(s) = "all" Then s = ""
+    FilterText = s
+End Function
+
+Private Function FilterId(ByVal d As Object, ByVal txt As String) As Long
+    If Len(txt) = 0 Then
+        FilterId = -1
+    ElseIf d Is Nothing Then
+        FilterId = -2
+    ElseIf d.Exists(txt) Then
+        FilterId = CLng(d(txt))
+    Else
+        FilterId = -2
+    End If
+End Function
+
+Public Function ReadBlockFilter(ByVal ws As Worksheet, ByVal b As Long, ByRef fl As TFilter, ByRef msg As String) As Boolean
+    Dim v As Variant, days As Long
+    days = CLng(Val(CStr(CfgValue("DefaultDays", 30))))
+    If days < 1 Then days = 30
+
+    v = FilterCell(ws, b, FLD_TO).Value
+    If IsDate(v) Then fl.t = CLng(Int(CDbl(CDate(v)))) Else fl.t = CLng(Int(CDbl(Date)))
+    v = FilterCell(ws, b, FLD_FROM).Value
+    If IsDate(v) Then fl.f = CLng(Int(CDbl(CDate(v)))) Else fl.f = fl.t - days + 1
+    If fl.f > fl.t Then
+        msg = "From date lon hon To date."
+        Exit Function
+    End If
+    If fl.t - fl.f > 3660 Then
+        msg = "Khoang ngay qua dai (toi da 3660 ngay)."
+        Exit Function
+    End If
+    fl.pt = fl.f - 1
+    fl.pf = fl.f - (fl.t - fl.f + 1)
+
+    fl.md = FilterId(dModel, FilterText(FilterCell(ws, b, FLD_MODEL).Value))
+    fl.sh = FilterId(dShift, UCase$(FilterText(FilterCell(ws, b, FLD_SHIFT).Value)))
+    fl.df = FilterId(dDef, FilterText(FilterCell(ws, b, FLD_DEF).Value))
+    fl.cl = FilterId(dCell, FilterText(FilterCell(ws, b, FLD_CELL).Value))
+
+    fl.topN = 5
+    If b = BLK_TRDEF Then
+        fl.topN = CLng(Val(CStr(FilterCell(ws, b, FLD_TOPN).Value)))
+        If fl.topN < 1 Then fl.topN = CLng(Val(CStr(CfgValue("TopN", 5))))
+        If fl.topN < 1 Then fl.topN = 5
+        If fl.topN > 10 Then fl.topN = 10
+    End If
+    ReadBlockFilter = True
+End Function
+
+'Tra ve 0 = bo, 1 = thuoc ky hien tai, 2 = thuoc ky truoc (da qua bo loc Model/Shift/Defect/Cell)
+Public Function RowCode(ByVal i As Long, ByRef fl As TFilter) As Long
+    Dim s As Long
+    If fl.md <> -1 Then
+        If c_Md(i) <> fl.md Then Exit Function
+    End If
+    If fl.sh <> -1 Then
+        If c_Sh(i) <> fl.sh Then Exit Function
+    End If
+    If fl.df <> -1 Then
+        If c_Df(i) <> fl.df Then Exit Function
+    End If
+    If fl.cl <> -1 Then
+        If c_Cl(i) <> fl.cl Then Exit Function
+    End If
+    s = c_SD(i)
+    If s >= fl.f And s <= fl.t Then
+        RowCode = 1
+    ElseIf s >= fl.pf And s <= fl.pt Then
+        RowCode = 2
+    End If
+End Function
+
+'=====================================================================
+' Sap xep (theo ten / theo khoa / theo gia tri giam dan)
+'=====================================================================
+Public Sub SortByName(ByRef nms() As String, ByVal n As Long, ByRef idx() As Long)
+    Dim i As Long, j As Long
+    ReDim idx(1 To n + 1)
+    For i = 1 To n
+        j = i
+        Do While j > 1
+            If StrComp(nms(idx(j - 1)), nms(i), vbTextCompare) <= 0 Then Exit Do
+            idx(j) = idx(j - 1)
+            j = j - 1
+        Loop
+        idx(j) = i
+    Next i
+End Sub
+
+Private Sub SortByKey(ByRef keys() As Double, ByVal n As Long, ByRef idx() As Long)
+    Dim i As Long, j As Long
+    ReDim idx(1 To n + 1)
+    For i = 1 To n
+        j = i
+        Do While j > 1
+            If keys(idx(j - 1)) <= keys(i) Then Exit Do
+            idx(j) = idx(j - 1)
+            j = j - 1
+        Loop
+        idx(j) = i
+    Next i
+End Sub
+
+'ids = cac id co vals > 0, sap giam dan theo vals (bang nhau -> ten tang dan). Tra ve so phan tu.
+Public Function TopIds(ByRef vals() As Double, ByVal n As Long, ByRef nms() As String, ByRef ids() As Long) As Long
+    Dim i As Long, j As Long, m As Long, t As Long
+    ReDim ids(1 To n + 1)
+    For i = 1 To n
+        If vals(i) > 0 Then
+            m = m + 1
+            j = m
+            Do While j > 1
+                t = ids(j - 1)
+                If vals(t) > vals(i) Then Exit Do
+                If vals(t) = vals(i) Then
+                    If StrComp(nms(t), nms(i), vbTextCompare) <= 0 Then Exit Do
+                End If
+                ids(j) = t
+                j = j - 1
+            Loop
+            ids(j) = i
+        End If
+    Next i
+    TopIds = m
+End Function
+
+'=====================================================================
+' Doc 1 dong du lieu
+'=====================================================================
+Private Function ParseRow(ByRef src As Variant, ByVal i As Long, ByRef sd As Long, ByRef sh As String, _
+                          ByRef mdl As String, ByRef vn As String, ByRef df As String, ByRef cl As String, _
+                          ByRef q As Double, ByRef dtv As Double, ByVal countRec As Boolean) As Boolean
+    'False neu dong khong hop le (thieu Model/VIN/Defect/Cell, Qty sai, khong xac dinh duoc ngay/ca)
+    Dim v As Variant, dt As Date, hasDT As Boolean, pd As Date, sn As String
+    On Error GoTo Bad
+
+    mdl = Trim$(CStr(src(i, mcMd)))
+    vn = Trim$(CStr(src(i, mcVn)))
+    df = Trim$(CStr(src(i, mcDf)))
+    cl = Trim$(CStr(src(i, mcCl)))
+    If Len(mdl) = 0 Or Len(vn) = 0 Or Len(df) = 0 Or Len(cl) = 0 Then Exit Function
+
+    If countRec Then
+        q = 1
+    Else
+        v = src(i, mcQty)
+        If IsError(v) Then Exit Function
+        If IsEmpty(v) Then Exit Function
+        If Not IsNumeric(v) Then Exit Function
+        q = CDbl(v)
+        If q <= 0 Then Exit Function
+    End If
+
+    dtv = 0
+    v = src(i, mcDT)
+    If Not IsEmpty(v) And Not IsError(v) Then
+        If IsNumeric(v) Then
+            If CDbl(v) > 0 Then dt = CDate(CDbl(v)): hasDT = True: dtv = CDbl(v)
+        ElseIf IsDate(v) Then
+            dt = CDate(v): hasDT = True: dtv = CDbl(dt)
+        End If
+    End If
+
+    sd = 0
+    v = src(i, mcSD)
+    If Not IsEmpty(v) And Not IsError(v) Then
+        If IsNumeric(v) Then
+            If CDbl(v) > 0 Then sd = CLng(Int(CDbl(v)))
+        ElseIf IsDate(v) Then
+            sd = CLng(Int(CDbl(CDate(v))))
+        End If
+    End If
+
+    sh = UCase$(Trim$(CStr(src(i, mcSh))))
+    If hasDT And (sd = 0 Or Len(sh) = 0) Then
+        GetShiftInfo dt, sn, pd                    'ham co san trong modVehicleMapping
+        If sd = 0 Then sd = CLng(Int(CDbl(pd)))
+        If Len(sh) = 0 Then sh = sn
+    End If
+    If sd = 0 Or Len(sh) = 0 Then Exit Function
+    ParseRow = True
+    Exit Function
+Bad:
+    ParseRow = False
+End Function
+
+Private Sub InitCols(ByVal lo As ListObject)
+    mcDT = DashColIndex(lo, "DateTime")
+    mcSD = DashColIndex(lo, "ShiftDate")
+    mcSh = DashColIndex(lo, "Shift")
+    mcMd = DashColIndex(lo, "Model")
+    mcVn = DashColIndex(lo, "VIN")
+    mcDf = DashColIndex(lo, "DefectType")
+    mcCl = DashColIndex(lo, "CellID")
+    mcX = DashColIndex(lo, "X")
+    mcY = DashColIndex(lo, "Y")
+    mcQty = DashColIndex(lo, "Qty")
+    mcCo = DashColIndex(lo, "PaintColor", False)
+End Sub
+
+'Them cac muc Active = Yes tu MASTER vao danh sach (chon duoc ca muc chua co du lieu)
+Private Sub MergeMaster(ByVal tblName As String, ByVal nameCol As String, ByVal d As Object, _
+                        ByRef nm() As String, ByRef cnt As Long, ByVal toUpper As Boolean)
+    Dim lo As ListObject, dat As Variant, i As Long, cN As Long, cA As Long, s As String, ok As Boolean
+    Set lo = DashTryTable(SH_MASTER, tblName)
+    If lo Is Nothing Then Exit Sub
+    If lo.DataBodyRange Is Nothing Then Exit Sub
+    cN = DashColIndex(lo, nameCol, False)
+    cA = DashColIndex(lo, "Active", False)
+    If cN = 0 Then Exit Sub
+    dat = lo.DataBodyRange.Value2
+    For i = 1 To UBound(dat, 1)
+        s = Trim$(CStr(dat(i, cN)))
+        If toUpper Then s = UCase$(s)
+        If Len(s) > 0 Then
+            If cA = 0 Then ok = True Else ok = IsActiveValue(dat(i, cA))
+            If ok Then IdOf d, nm, cnt, s
+        End If
+    Next i
+End Sub
+
+Private Sub BuildCache(ByVal lo As ListObject, ByVal countRec As Boolean)
+    Dim src As Variant, n As Long, i As Long, k As Long, firstRow As Long, prevCnt As Long
+    Dim sd As Long, sh As String, mdl As String, vn As String, df As String, cl As String, q As Double, dtv As Double
+    Dim pc As String, v As Variant
+
+    ResetCache
+    InitCols lo
+    If lo.DataBodyRange Is Nothing Then GoTo Finish
+    firstRow = lo.DataBodyRange.Row
+    src = lo.DataBodyRange.Value2
+    n = UBound(src, 1)
+
+    ReDim c_SD(1 To n): ReDim c_Sh(1 To n): ReDim c_Md(1 To n): ReDim c_Vn(1 To n)
+    ReDim c_Df(1 To n): ReDim c_Cl(1 To n): ReDim c_Co(1 To n): ReDim c_X(1 To n)
+    ReDim c_Y(1 To n): ReDim c_Row(1 To n): ReDim c_Q(1 To n): ReDim c_DT(1 To n)
+
+    For i = 1 To n
+        If IsEmpty(src(i, mcMd)) And IsEmpty(src(i, mcVn)) And IsEmpty(src(i, mcDf)) Then GoTo NextRow   'dong trong
+        rRows = rRows + 1
+        If Not ParseRow(src, i, sd, sh, mdl, vn, df, cl, q, dtv, countRec) Then
+            rSkipped = rSkipped + 1
+            If rFirstBad = 0 Then rFirstBad = firstRow + i - 1
+            GoTo NextRow
+        End If
+        k = k + 1
+        c_SD(k) = sd
+        c_Q(k) = q
+        c_DT(k) = dtv
+        c_Row(k) = i
+        c_Sh(k) = IdOf(dShift, nmShift, nShift, sh)
+        c_Md(k) = IdOf(dModel, nmModel, nModel, mdl)
+        c_Vn(k) = IdOf(dVin, nmVin, nVin, vn)
+        c_Df(k) = IdOf(dDef, nmDef, nDef, df)
+        prevCnt = nCell
+        c_Cl(k) = IdOf(dCell, nmCell, nCell, cl)
+        If nCell > prevCnt Then
+            If nCell > UBound(cellKey) Then ReDim Preserve cellKey(1 To nCell * 2)
+            cellKey(nCell) = CellSortKey(src(i, mcX), src(i, mcY))
+        End If
+        pc = ""
+        If mcCo > 0 Then
+            If Not IsError(src(i, mcCo)) Then pc = Trim$(CStr(src(i, mcCo)))
+        End If
+        If Len(pc) = 0 Then pc = "(Chua ghi mau)"
+        c_Co(k) = IdOf(dColor, nmColor, nColor, pc)
+        c_X(k) = 0: c_Y(k) = 0
+        v = src(i, mcX)
+        If Not IsError(v) And Not IsEmpty(v) Then
+            If IsNumeric(v) Then c_X(k) = CLng(v)
+        End If
+        v = src(i, mcY)
+        If Not IsError(v) And Not IsEmpty(v) Then
+            If IsNumeric(v) Then c_Y(k) = CLng(v)
+        End If
+NextRow:
+    Next i
+    c_N = k
+
+Finish:
+    If c_N = 0 Then
+        ReDim c_SD(1 To 1): ReDim c_Sh(1 To 1): ReDim c_Md(1 To 1): ReDim c_Vn(1 To 1)
+        ReDim c_Df(1 To 1): ReDim c_Cl(1 To 1): ReDim c_Co(1 To 1): ReDim c_X(1 To 1)
+        ReDim c_Y(1 To 1): ReDim c_Row(1 To 1): ReDim c_Q(1 To 1): ReDim c_DT(1 To 1)
+    End If
+    MergeMaster TBL_MODELS, "Model", dModel, nmModel, nModel, False
+    MergeMaster TBL_DEFECTTYPES, "DefectType", dDef, nmDef, nDef, False
+    MergeMaster TBL_SHIFTS, "Shift", dShift, nmShift, nShift, True
+End Sub
+
+'=====================================================================
+' Danh sach cho dropdown (DASH_CALC cot A:D; bo loc tro vao ten dong dlModels... tao o BuildCalcSheet)
+'=====================================================================
+Private Sub PutList(ByVal calc As Worksheet, ByVal col As Long, ByVal title As String, _
+                    ByRef nms() As String, ByRef idx() As Long, ByVal n As Long)
+    Dim arr() As Variant, i As Long
+    ReDim arr(1 To n + 1, 1 To 1)
+    arr(1, 1) = "All"
+    For i = 1 To n
+        arr(i + 1, 1) = nms(idx(i))
+    Next i
+    calc.Cells(1, col).Value = title
+    calc.Cells(2, col).Resize(n + 1, 1).Value = arr
+End Sub
+
+Private Sub WriteLists()
+    Dim calc As Worksheet, idx() As Long
+    Set calc = DashSheet(SH_CALC)
+    calc.Range("A:D").ClearContents
+    SortByName nmModel, nModel, idx
+    PutList calc, 1, "Models", nmModel, idx, nModel
+    SortByName nmShift, nShift, idx
+    PutList calc, 2, "Shifts", nmShift, idx, nShift
+    SortByName nmDef, nDef, idx
+    PutList calc, 3, "DefectTypes", nmDef, idx, nDef
+    SortByKey cellKey, nCell, idx
+    PutList calc, 4, "Cells", nmCell, idx, nCell
+End Sub
+
+'=====================================================================
+' Cache: chi doc lai khi can
+'=====================================================================
+Public Function EnsureCache(ByVal force As Boolean) As Boolean
+    Dim lo As ListObject, nRows As Long, rec As Boolean
+    On Error GoTo EH
+    gCacheRebuilt = False
+    Set lo = DashTable(SH_DB, TBL_DEFECTS)
+    If Not lo.DataBodyRange Is Nothing Then nRows = lo.DataBodyRange.Rows.Count
+    rec = (LCase$(Trim$(CStr(CfgValue("CountMode", "Qty")))) = "records")
+    If Not force And Not gDashDirty And mReady And nRows = mSrcRows And rec = mRec Then
+        EnsureCache = True
+        Exit Function
+    End If
+    gDashStep = "doc tblDefects (cache)"
+    BuildCache lo, rec
+    mSrcRows = nRows
+    mRec = rec
+    mReady = True
+    gDashDirty = False
+    gCacheRebuilt = True
+    gDashStep = "ghi danh sach dropdown"
+    WriteLists
+    EnsureCache = True
+    Exit Function
+EH:
+    MsgBox "Doc du lieu loi: " & Err.Description & vbCrLf & "Buoc: " & gDashStep, vbCritical, "Dashboard"
+End Function
+<<<<<<<<<<<<<<<<<<<<<<<<<<< HET CODE KHOI 2/5 <<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+====================================================================================================
+KHOI 3/5: Module4 (modDashDisplay)
+====================================================================================================
+>>>>>>>>>>>>>>>>>>>>>>>>>>> BAT DAU CODE KHOI 3/5 >>>>>>>>>>>>>>>>>>>>>>>>>>>
+Option Explicit
+Private Const HM_MAX_TYPES As Long = 10          'so Defect Type toi da ve tren heatmap
+Private Const HM_TITLE_H As Double = 16          'chieu cao thanh tieu de cua moi hinh xe
+Private Const HM_GAP As Double = 8
+Private Const PIE_MAX_SLICES As Long = 9         'so mien toi da cua bieu do tron (phan con lai gop thanh Others)
+
+'--- Du lieu rieng cua khoi Heatmap (tinh theo bo loc cua khoi do) ---
+Private hDefQty As Object                        'DefectType -> so loi
+Private hModelQty As Object                      'Model -> so loi
+Private hHeat As Object                          'Model|DefectType|hang,cot -> so loi
+'=====================================================================
+' DASHBOARD - HIEN THI (v2): moi khoi tu doc bo loc rieng + quet cache rieng.
+' Bieu do tao 1 lan (modDashboard.CreateCharts); moi lan cap nhat chi doi Series.
+' Du lieu bieu do nam o sheet an DASH_CALC (moi khoi 1 vung cot rieng).
+'=====================================================================
+
+Private Function GetFl(ByVal ws As Worksheet, ByVal b As Long, ByRef fl As TFilter) As Boolean
+    Dim msg As String
+    GetFl = ReadBlockFilter(ws, b, fl, msg)
+    If Not GetFl Then Application.StatusBar = "[" & BlockName(b) & "] " & msg
+End Function
+
+'=====================================================================
+' KPI
+'=====================================================================
+Public Sub UpdateKPI(ByVal ws As Worksheet)
+    Dim fl As TFilter, i As Long, tot As Double, nRec As Long, st As Object
+    Dim dq() As Double, ids() As Long, n As Long, pct As Double, dpv As Double, v As Long
+    If Not GetFl(ws, BLK_KPI, fl) Then Exit Sub
+
+    ReDim dq(1 To nDef + 1)
+    Set st = CreateObject("Scripting.Dictionary")
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            tot = tot + c_Q(i)
+            nRec = nRec + 1
+            dq(c_Df(i)) = dq(c_Df(i)) + c_Q(i)
+            If Not st.Exists(c_Vn(i)) Then st.Add c_Vn(i), 1
+        End If
+    Next i
+    v = st.Count
+
+    ws.Range(KPI1_VAL).Value = tot
+    ws.Range(KPI1_SUB).Value = nRec & " ban ghi"
+    ws.Range(KPI2_VAL).Value = v
+    ws.Range(KPI2_SUB).Value = "VIN co it nhat 1 loi"
+    dpv = 0
+    If v > 0 Then dpv = tot / v
+    ws.Range(KPI3_VAL).Value = dpv
+    ws.Range(KPI3_SUB).Value = "Total Defects / Affected Vehicles"
+
+    n = TopIds(dq, nDef, nmDef, ids)
+    If n > 0 Then
+        pct = 0
+        If tot > 0 Then pct = dq(ids(1)) / tot
+        ws.Range(KPI4_VAL).Value = nmDef(ids(1))
+        ws.Range(KPI4_SUB).Value = Format$(dq(ids(1)), "#,##0") & " loi  (" & Format$(pct, "0.0%") & ")"
+    Else
+        ws.Range(KPI4_VAL).Value = "-"
+        ws.Range(KPI4_SUB).Value = "Khong co du lieu"
+    End If
+End Sub
+
+'=====================================================================
+' DEFECT SUMMARY
+'=====================================================================
+Public Sub UpdateSummary(ByVal ws As Worksheet)
+    Dim fl As TFilter, i As Long, m As Long, n As Long, code As Long, g As Long, k As Double
+    Dim dq() As Double, pq() As Double, dv() As Double, ids() As Long, st As Object
+    Dim arr() As Variant, cur As Double, prv As Double, chg As Double, sTr As String, thr As Double
+    Dim tot As Double, noteRow As Long, note As String
+
+    If Not GetFl(ws, BLK_SUMMARY, fl) Then Exit Sub
+    ReDim dq(1 To nDef + 1): ReDim pq(1 To nDef + 1): ReDim dv(1 To nDef + 1)
+    Set st = CreateObject("Scripting.Dictionary")
+    For i = 1 To c_N
+        code = RowCode(i, fl)
+        If code = 1 Then
+            g = c_Df(i)
+            dq(g) = dq(g) + c_Q(i)
+            tot = tot + c_Q(i)
+            k = CDbl(g) * 10000000# + c_Vn(i)
+            If Not st.Exists(k) Then
+                st.Add k, 1
+                dv(g) = dv(g) + 1
+            End If
+        ElseIf code = 2 Then
+            pq(c_Df(i)) = pq(c_Df(i)) + c_Q(i)
+        End If
+    Next i
+
+    noteRow = ROW_SUM_FIRST + SUM_MAXROWS
+    ws.Range("A" & ROW_SUM_FIRST & ":G" & noteRow).ClearContents
+    thr = Val(CStr(CfgValue("StablePct", 5)))
+    n = TopIds(dq, nDef, nmDef, ids)
+    m = n
+    If m > SUM_MAXROWS Then m = SUM_MAXROWS
+    note = "Ky truoc: " & Format$(CDate(fl.pf), "dd/mm/yyyy") & " - " & Format$(CDate(fl.pt), "dd/mm/yyyy")
+
+    If n = 0 Then
+        ws.Range("A" & ROW_SUM_FIRST).Value = "Khong co du lieu theo bo loc hien tai"
+    Else
+        ReDim arr(1 To m, 1 To 7)
+        For i = 1 To m
+            g = ids(i)
+            cur = dq(g)
+            prv = pq(g)
+            arr(i, 1) = nmDef(g)
+            arr(i, 2) = cur
+            If tot > 0 Then arr(i, 3) = cur / tot Else arr(i, 3) = 0
+            arr(i, 4) = dv(g)
+            arr(i, 5) = prv
+            If prv = 0 Then
+                arr(i, 6) = "N/A"
+                If cur > 0 Then sTr = "Increasing" Else sTr = "Stable"
+            Else
+                chg = (cur - prv) / prv
+                arr(i, 6) = chg
+                If chg * 100 > thr Then
+                    sTr = "Increasing"
+                ElseIf chg * 100 < -thr Then
+                    sTr = "Decreasing"
+                Else
+                    sTr = "Stable"
+                End If
+            End If
+            arr(i, 7) = sTr
+        Next i
+        ws.Range("A" & ROW_SUM_FIRST).Resize(m, 7).Value = arr
+        If n > m Then note = note & "   |   Hien thi " & m & "/" & n & " loai loi"
+    End If
+    ws.Range("A" & noteRow).Value = note
+End Sub
+
+'=====================================================================
+' DEFECT TYPE x MODEL
+'=====================================================================
+Public Sub UpdateMatrix(ByVal ws As Worksheet)
+    Dim fl As TFilter, i As Long, j As Long, nD As Long, nM As Long, totRow As Long
+    Dim dq() As Double, mq() As Double, mat() As Double, td() As Long, tm() As Long
+    Dim arr() As Variant, tot As Double
+
+    If Not GetFl(ws, BLK_MATRIX, fl) Then Exit Sub
+    ReDim dq(1 To nDef + 1): ReDim mq(1 To nModel + 1): ReDim mat(1 To nDef + 1, 1 To nModel + 1)
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            dq(c_Df(i)) = dq(c_Df(i)) + c_Q(i)
+            mq(c_Md(i)) = mq(c_Md(i)) + c_Q(i)
+            mat(c_Df(i), c_Md(i)) = mat(c_Df(i), c_Md(i)) + c_Q(i)
+            tot = tot + c_Q(i)
+        End If
+    Next i
+
+    totRow = ROW_MX_FIRST + MX_MAXROWS
+    ws.Range("A" & ROW_MX_HDR & ":N" & totRow).ClearContents
+    nD = TopIds(dq, nDef, nmDef, td)
+    nM = TopIds(mq, nModel, nmModel, tm)
+    If nD > MX_MAXROWS Then nD = MX_MAXROWS
+    If nM > 12 Then nM = 12
+
+    ws.Range("A" & ROW_MX_HDR).Value = "Defect Type"
+    ws.Range("N" & ROW_MX_HDR).Value = "Total"
+    If nD = 0 Then
+        ws.Range("A" & ROW_MX_FIRST).Value = "Khong co du lieu theo bo loc hien tai"
+        Exit Sub
+    End If
+    For j = 1 To nM
+        ws.Cells(ROW_MX_HDR, 1 + j).Value = nmModel(tm(j))
+    Next j
+
+    ReDim arr(1 To nD, 1 To 14)
+    For i = 1 To nD
+        arr(i, 1) = nmDef(td(i))
+        For j = 1 To nM
+            If mat(td(i), tm(j)) > 0 Then arr(i, 1 + j) = mat(td(i), tm(j))
+        Next j
+        arr(i, 14) = dq(td(i))
+    Next i
+    ws.Range("A" & ROW_MX_FIRST).Resize(nD, 14).Value = arr
+
+    ws.Range("A" & totRow).Value = "Total"
+    For j = 1 To nM
+        ws.Cells(totRow, 1 + j).Value = mq(tm(j))
+    Next j
+    ws.Range("N" & totRow).Value = tot
+End Sub
+
+'Doc 1 phan tu cua cot (bang chi co 1 dong thi Value2 tra ve gia tri don, khong phai mang)
+Private Function ArrAt(ByVal a As Variant, ByVal i As Long) As Variant
+    If IsArray(a) Then ArrAt = a(i, 1) Else ArrAt = a
+End Function
+
+'=====================================================================
+' BANG CHI TIET (moi nhat truoc)
+'=====================================================================
+Public Sub UpdateDetail(ByVal ws As Worksheet)
+    Dim fl As TFilter, i As Long, j As Long, a As Long, b As Long, maxDetail As Long, nMatch As Long
+    Dim d() As Variant, t() As Variant, rowIx() As Long, lo As ListObject
+    Dim ci As Long, cd As Long, insp As Variant, desc As Variant, lastR As Long, ttl As String
+
+    If Not GetFl(ws, BLK_DETAIL, fl) Then Exit Sub
+    maxDetail = CLng(Val(CStr(CfgValue("DetailMaxRows", 500))))
+    If maxDetail < 1 Then maxDetail = 500
+    If maxDetail > 5000 Then maxDetail = 5000
+
+    ReDim d(1 To maxDetail, 1 To 12)
+    ReDim rowIx(1 To maxDetail)
+    For i = c_N To 1 Step -1
+        If RowCode(i, fl) = 1 Then
+            nMatch = nMatch + 1
+            If j < maxDetail Then
+                j = j + 1
+                rowIx(j) = c_Row(i)
+                d(j, 1) = CDbl(c_SD(i))
+                If c_DT(i) > 0 Then d(j, 2) = c_DT(i)
+                d(j, 3) = nmShift(c_Sh(i))
+                d(j, 4) = nmModel(c_Md(i))
+                d(j, 5) = nmVin(c_Vn(i))
+                d(j, 6) = nmDef(c_Df(i))
+                d(j, 7) = c_Q(i)
+                If c_Y(i) > 0 Then d(j, 8) = c_Y(i)
+                If c_X(i) > 0 Then d(j, 9) = c_X(i)
+                d(j, 10) = nmCell(c_Cl(i))
+            End If
+        End If
+    Next i
+
+    'Inspector / Description: doc ca cot 1 lan (chi khi co dong can hien)
+    If j > 0 Then
+        Set lo = DashTable(SH_DB, TBL_DEFECTS)
+        ci = DashColIndex(lo, "Inspector", False)
+        cd = DashColIndex(lo, "Description", False)
+        If ci > 0 Then insp = lo.ListColumns(ci).DataBodyRange.Value2
+        If cd > 0 Then desc = lo.ListColumns(cd).DataBodyRange.Value2
+        For a = 1 To j
+            If ci > 0 Then d(a, 11) = ArrAt(insp, rowIx(a))
+            If cd > 0 Then d(a, 12) = ArrAt(desc, rowIx(a))
+        Next a
+    End If
+
+    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    If lastR >= ROW_DT_FIRST Then ws.Range("A" & ROW_DT_FIRST & ":L" & lastR).ClearContents
+    ttl = "DEFECT DETAIL"
+    If j > 0 Then
+        If j = maxDetail Then
+            ws.Range("A" & ROW_DT_FIRST).Resize(j, 12).Value = d
+        Else
+            ReDim t(1 To j, 1 To 12)
+            For a = 1 To j
+                For b = 1 To 12
+                    t(a, b) = d(a, b)
+                Next b
+            Next a
+            ws.Range("A" & ROW_DT_FIRST).Resize(j, 12).Value = t
+        End If
+        ttl = ttl & "   (moi nhat " & j & " / " & nMatch & " ban ghi)"
+    Else
+        ws.Range("A" & ROW_DT_FIRST).Value = "Khong co du lieu theo bo loc hien tai"
+    End If
+    rDetailN = j
+    ws.Range("A" & ROW_DT_TITLE).Value = ttl
+End Sub
+
+'=====================================================================
+' BIEU DO - tien ich
+'=====================================================================
+Private Function GetChart(ByVal ws As Worksheet, ByVal nm As String) As Chart
+    Dim co As ChartObject
+    On Error Resume Next
+    Set co = ws.ChartObjects(nm)
+    On Error GoTo 0
+    If co Is Nothing Then
+        Err.Raise vbObjectError + 710, "GetChart", "Thieu bieu do '" & nm & "'. Hay chay InitializeDashboard."
+    End If
+    Set GetChart = co.Chart
+End Function
+
+Private Sub ClearSeries(ByVal cht As Chart)
+    Do While cht.SeriesCollection.Count > 0
+        cht.SeriesCollection(1).Delete
+    Loop
+End Sub
+
+Private Sub AddSeries(ByVal cht As Chart, ByVal nameCell As Range, ByVal xr As Range, ByVal yr As Range, _
+                      ByVal clr As Long, ByVal asLine As Boolean, ByVal withLabels As Boolean)
+    Dim s As Series
+    Set s = cht.SeriesCollection.NewSeries
+    s.Name = CStr(nameCell.Value)
+    s.XValues = xr
+    s.Values = yr
+    If asLine Then
+        s.Format.Line.ForeColor.RGB = clr
+        s.Format.Line.Weight = 2.25
+        s.MarkerStyle = xlMarkerStyleCircle
+        s.MarkerSize = 5
+        s.MarkerBackgroundColor = clr
+        s.MarkerForegroundColor = clr
+    Else
+        s.Format.Fill.ForeColor.RGB = clr
+    End If
+    If withLabels Then s.HasDataLabels = True
+End Sub
+
+Private Sub ClearCalcCols(ByVal calc As Worksheet, ByVal c0 As Long, ByVal c1 As Long)
+    calc.Range(calc.Columns(c0), calc.Columns(c1)).ClearContents
+End Sub
+
+'=====================================================================
+' Trend theo ngay va ca (cot F:O cua DASH_CALC)
+'=====================================================================
+Public Sub UpdateTrendShift(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, cht As Chart, nD As Long, i As Long, j As Long, ix As Long
+    Dim cnt() As Double, arr() As Variant, idx() As Long
+    Const C0 As Long = 6
+    If Not GetFl(ws, BLK_TRSHIFT, fl) Then Exit Sub
+    Set cht = GetChart(ws, "chtTrendShift")
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 10
+    If nShift = 0 Then Exit Sub
+    nD = fl.t - fl.f + 1
+    ReDim cnt(1 To nD, 1 To nShift)
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            ix = c_SD(i) - fl.f + 1
+            cnt(ix, c_Sh(i)) = cnt(ix, c_Sh(i)) + c_Q(i)
+        End If
+    Next i
+    SortByName nmShift, nShift, idx
+    ReDim arr(1 To nD + 1, 1 To nShift + 1)
+    arr(1, 1) = "Date"
+    For j = 1 To nShift
+        arr(1, j + 1) = nmShift(idx(j))
+    Next j
+    For i = 1 To nD
+        arr(i + 1, 1) = CDbl(fl.f + i - 1)
+        For j = 1 To nShift
+            arr(i + 1, j + 1) = cnt(i, idx(j))
+        Next j
+    Next i
+    calc.Cells(1, C0).Resize(nD + 1, nShift + 1).Value = arr
+    calc.Range(calc.Cells(2, C0), calc.Cells(nD + 1, C0)).NumberFormat = "dd/mm"
+    For j = 1 To nShift
+        AddSeries cht, calc.Cells(1, C0 + j), calc.Range(calc.Cells(2, C0), calc.Cells(nD + 1, C0)), _
+                  calc.Range(calc.Cells(2, C0 + j), calc.Cells(nD + 1, C0 + j)), PaletteColor(j - 1), True, False
+    Next j
+    On Error Resume Next
+    cht.Axes(xlCategory).CategoryType = xlCategoryScale
+    cht.Axes(xlCategory).TickLabels.NumberFormat = "dd/mm"
+    cht.Axes(xlValue).HasTitle = True
+    cht.Axes(xlValue).AxisTitle.Text = "Defect Count"
+    On Error GoTo 0
+End Sub
+
+'=====================================================================
+' Trend theo Defect Type, Top N (cot Q:AA)
+'=====================================================================
+Public Sub UpdateTrendDefect(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, cht As Chart, nD As Long, i As Long, j As Long, ix As Long, k As Long
+    Dim cnt() As Double, dq() As Double, ids() As Long, arr() As Variant, n As Long
+    Const C0 As Long = 17
+    If Not GetFl(ws, BLK_TRDEF, fl) Then Exit Sub
+    Set cht = GetChart(ws, "chtTrendDefect")
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 11
+    If nDef = 0 Then Exit Sub
+    nD = fl.t - fl.f + 1
+    ReDim cnt(1 To nD, 1 To nDef)
+    ReDim dq(1 To nDef + 1)
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            ix = c_SD(i) - fl.f + 1
+            cnt(ix, c_Df(i)) = cnt(ix, c_Df(i)) + c_Q(i)
+            dq(c_Df(i)) = dq(c_Df(i)) + c_Q(i)
+        End If
+    Next i
+    n = TopIds(dq, nDef, nmDef, ids)
+    If n = 0 Then Exit Sub
+    k = n
+    If k > fl.topN Then k = fl.topN
+    ReDim arr(1 To nD + 1, 1 To k + 1)
+    arr(1, 1) = "Date"
+    For j = 1 To k
+        arr(1, j + 1) = nmDef(ids(j))
+    Next j
+    For i = 1 To nD
+        arr(i + 1, 1) = CDbl(fl.f + i - 1)
+        For j = 1 To k
+            arr(i + 1, j + 1) = cnt(i, ids(j))
+        Next j
+    Next i
+    calc.Cells(1, C0).Resize(nD + 1, k + 1).Value = arr
+    calc.Range(calc.Cells(2, C0), calc.Cells(nD + 1, C0)).NumberFormat = "dd/mm"
+    For j = 1 To k
+        AddSeries cht, calc.Cells(1, C0 + j), calc.Range(calc.Cells(2, C0), calc.Cells(nD + 1, C0)), _
+                  calc.Range(calc.Cells(2, C0 + j), calc.Cells(nD + 1, C0 + j)), DefectColor(nmDef(ids(j))), True, False
+    Next j
+    On Error Resume Next
+    cht.Axes(xlCategory).CategoryType = xlCategoryScale
+    cht.Axes(xlCategory).TickLabels.NumberFormat = "dd/mm"
+    cht.Axes(xlValue).HasTitle = True
+    cht.Axes(xlValue).AxisTitle.Text = "Defect Count"
+    On Error GoTo 0
+End Sub
+
+'=====================================================================
+' Defect by Shift (cot AD:AG)
+'=====================================================================
+Public Sub UpdateByShift(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, cht As Chart, i As Long, g As Long, k As Double
+    Dim sq() As Double, sv() As Double, st As Object, idx() As Long, arr() As Variant, dpv As Double
+    Const C0 As Long = 30
+    If Not GetFl(ws, BLK_BYSHIFT, fl) Then Exit Sub
+    Set cht = GetChart(ws, "chtByShift")
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 3
+    If nShift = 0 Then Exit Sub
+    ReDim sq(1 To nShift + 1): ReDim sv(1 To nShift + 1)
+    Set st = CreateObject("Scripting.Dictionary")
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            g = c_Sh(i)
+            sq(g) = sq(g) + c_Q(i)
+            k = CDbl(g) * 10000000# + c_Vn(i)
+            If Not st.Exists(k) Then
+                st.Add k, 1
+                sv(g) = sv(g) + 1
+            End If
+        End If
+    Next i
+    SortByName nmShift, nShift, idx
+    ReDim arr(1 To nShift + 1, 1 To 4)
+    arr(1, 1) = "Shift": arr(1, 2) = "Defects": arr(1, 3) = "Affected VINs": arr(1, 4) = "Defects/Vehicle"
+    For i = 1 To nShift
+        g = idx(i)
+        dpv = 0
+        If sv(g) > 0 Then dpv = sq(g) / sv(g)
+        arr(i + 1, 1) = nmShift(g): arr(i + 1, 2) = sq(g): arr(i + 1, 3) = sv(g): arr(i + 1, 4) = dpv
+    Next i
+    calc.Cells(1, C0).Resize(nShift + 1, 4).Value = arr
+    AddSeries cht, calc.Cells(1, C0 + 1), calc.Range(calc.Cells(2, C0), calc.Cells(nShift + 1, C0)), _
+              calc.Range(calc.Cells(2, C0 + 1), calc.Cells(nShift + 1, C0 + 1)), RGB(31, 78, 121), False, True
+End Sub
+
+'=====================================================================
+' Defect by Model (cot AI:AJ)
+'=====================================================================
+Public Sub UpdateByModel(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, cht As Chart, i As Long, n As Long
+    Dim mq() As Double, ids() As Long, arr() As Variant
+    Const C0 As Long = 35
+    If Not GetFl(ws, BLK_BYMODEL, fl) Then Exit Sub
+    Set cht = GetChart(ws, "chtByModel")
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 1
+    ReDim mq(1 To nModel + 1)
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then mq(c_Md(i)) = mq(c_Md(i)) + c_Q(i)
+    Next i
+    n = TopIds(mq, nModel, nmModel, ids)
+    If n = 0 Then Exit Sub
+    If n > 20 Then n = 20
+    ReDim arr(1 To n + 1, 1 To 2)
+    arr(1, 1) = "Model": arr(1, 2) = "Defects"
+    For i = 1 To n
+        arr(i + 1, 1) = nmModel(ids(i)): arr(i + 1, 2) = mq(ids(i))
+    Next i
+    calc.Cells(1, C0).Resize(n + 1, 2).Value = arr
+    AddSeries cht, calc.Cells(1, C0 + 1), calc.Range(calc.Cells(2, C0), calc.Cells(n + 1, C0)), _
+              calc.Range(calc.Cells(2, C0 + 1), calc.Cells(n + 1, C0 + 1)), RGB(192, 80, 40), False, True
+    On Error Resume Next
+    cht.Axes(xlCategory).ReversePlotOrder = True       'lon nhat o tren cung
+    On Error GoTo 0
+End Sub
+
+Public Sub DeleteLegacyChart(ByVal ws As Worksheet, ByVal nm As String)
+    On Error Resume Next
+    ws.ChartObjects(nm).Delete
+    On Error GoTo 0
+End Sub
+
+'=====================================================================
+' BIEU DO TRON (cot AN:AO)
+'=====================================================================
+Private Function EnsurePieChart(ByVal ws As Worksheet) As ChartObject
+    Dim co As ChartObject, rng As Range
+    Set rng = ws.Range(RNG_PIE)
+    On Error Resume Next
+    Set co = ws.ChartObjects("chtDefectPie")
+    On Error GoTo 0
+    If co Is Nothing Then
+        Set co = ws.ChartObjects.Add(rng.Left + 2, rng.Top + 2, rng.Width - 4, rng.Height - 4)
+        co.Name = "chtDefectPie"
+        With co.Chart
+            .ChartType = xlPie
+            .HasTitle = True
+            .ChartTitle.Text = "DEFECT RATIO BY DEFECT TYPE (%)"
+            .ChartTitle.Font.Size = 11
+            .ChartTitle.Font.Bold = True
+        End With
+        On Error Resume Next
+        co.Chart.ChartArea.Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+        co.Chart.ChartArea.Format.Line.ForeColor.RGB = RGB(200, 200, 200)
+        co.Chart.ChartArea.Font.Size = 9
+        On Error GoTo 0
+    Else
+        co.Left = rng.Left + 2: co.Top = rng.Top + 2
+        co.Width = rng.Width - 4: co.Height = rng.Height - 4
+    End If
+    co.Placement = xlMoveAndSize
+    Set EnsurePieChart = co
+End Function
+
+Public Sub CreatePieChart(ByVal ws As Worksheet)
+    Dim co As ChartObject
+    Set co = EnsurePieChart(ws)
+End Sub
+
+Public Sub UpdatePieChart(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, co As ChartObject, cht As Chart, s As Series, i As Long
+    Dim dq() As Double, ids() As Long, n As Long, m As Long, nOut As Long
+    Dim others As Double, arr() As Variant, clr As Long, tot As Double
+    Const C0 As Long = 40
+    If Not GetFl(ws, BLK_PIE, fl) Then Exit Sub
+    Set co = EnsurePieChart(ws)
+    Set cht = co.Chart
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 1
+
+    ReDim dq(1 To nDef + 1)
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            dq(c_Df(i)) = dq(c_Df(i)) + c_Q(i)
+            tot = tot + c_Q(i)
+        End If
+    Next i
+    n = TopIds(dq, nDef, nmDef, ids)
+    If n = 0 Then
+        co.Visible = False
+        Exit Sub
+    End If
+    co.Visible = True
+
+    If n > PIE_MAX_SLICES Then m = PIE_MAX_SLICES - 1 Else m = n
+    For i = m + 1 To n
+        others = others + dq(ids(i))
+    Next i
+    nOut = m
+    If others > 0 Then nOut = m + 1
+    ReDim arr(1 To nOut + 1, 1 To 2)
+    arr(1, 1) = "Defect Type": arr(1, 2) = "Defects"
+    For i = 1 To m
+        arr(i + 1, 1) = nmDef(ids(i)): arr(i + 1, 2) = dq(ids(i))
+    Next i
+    If others > 0 Then
+        arr(nOut + 1, 1) = "Others": arr(nOut + 1, 2) = others
+    End If
+    calc.Cells(1, C0).Resize(nOut + 1, 2).Value = arr
+
+    cht.ChartType = xlPie
+    Set s = cht.SeriesCollection.NewSeries
+    s.Name = "Defects"
+    s.XValues = calc.Range(calc.Cells(2, C0), calc.Cells(nOut + 1, C0))
+    s.Values = calc.Range(calc.Cells(2, C0 + 1), calc.Cells(nOut + 1, C0 + 1))
+    s.HasDataLabels = True
+    With s.DataLabels
+        .ShowPercentage = True
+        .ShowValue = False
+        .ShowCategoryName = False
+        .NumberFormat = "0.0%"
+        .Position = xlLabelPositionOutsideEnd
+        .Font.Size = 9
+    End With
+    For i = 1 To nOut
+        If i <= m Then clr = DefectColor(nmDef(ids(i))) Else clr = RGB(166, 166, 166)
+        s.Points(i).Format.Fill.ForeColor.RGB = clr
+        If tot > 0 Then
+            s.Points(i).DataLabel.Text = CStr(Round(arr(i + 1, 2) / tot * 100, 1)) & "% (" & CStr(Round(arr(i + 1, 2), 2)) & "/" & CStr(Round(tot, 2)) & ")"
+        End If
+    Next i
+    cht.HasLegend = True
+    cht.Legend.Position = xlLegendPositionRight
+End Sub
+
+'=====================================================================
+' TI LE LOI / XE THEO NGAY (cot AQ:AT). Xe = so VIN khac nhau co loi trong ngay.
+'=====================================================================
+Private Function EnsureRateChart(ByVal ws As Worksheet) As ChartObject
+    Dim co As ChartObject, rng As Range
+    Set rng = ws.Range(RNG_RATE)
+    On Error Resume Next
+    Set co = ws.ChartObjects("chtRatePerVehicle")
+    On Error GoTo 0
+    If co Is Nothing Then
+        Set co = ws.ChartObjects.Add(rng.Left + 2, rng.Top + 2, rng.Width - 4, rng.Height - 4)
+        co.Name = "chtRatePerVehicle"
+        With co.Chart
+            .ChartType = xlColumnClustered
+            .HasTitle = True
+            .ChartTitle.Text = "DEFECT RATE PER VEHICLE"
+            .ChartTitle.Font.Size = 11
+            .ChartTitle.Font.Bold = True
+        End With
+        On Error Resume Next
+        co.Chart.ChartArea.Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+        co.Chart.ChartArea.Format.Line.ForeColor.RGB = RGB(200, 200, 200)
+        co.Chart.ChartArea.Font.Size = 9
+        On Error GoTo 0
+    Else
+        co.Left = rng.Left + 2: co.Top = rng.Top + 2
+        co.Width = rng.Width - 4: co.Height = rng.Height - 4
+    End If
+    co.Placement = xlMoveAndSize
+    Set EnsureRateChart = co
+End Function
+
+Public Sub CreateRateChart(ByVal ws As Worksheet)
+    Dim co As ChartObject
+    Set co = EnsureRateChart(ws)
+End Sub
+
+Public Sub UpdateRateChart(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, co As ChartObject, cht As Chart
+    Dim s1 As Series, s2 As Series, s3 As Series
+    Dim nD As Long, i As Long, ix As Long, m As Long, skip As Long, r As Long, k As Double
+    Dim dq() As Double, dvn() As Long, st As Object, allV As Object
+    Dim arr() As Variant, dft As Double, veh As Long, rate As Double, pct As Double
+    Dim tot As Double, totRate As Double
+    Const C0 As Long = 43
+
+    If Not GetFl(ws, BLK_RATE, fl) Then Exit Sub
+    Set co = EnsureRateChart(ws)
+    Set cht = co.Chart
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 3
+    calc.Range(calc.Cells(1, C0), calc.Cells(400, C0)).NumberFormat = "@"
+
+    nD = fl.t - fl.f + 1
+    ReDim dq(1 To nD): ReDim dvn(1 To nD)
+    Set st = CreateObject("Scripting.Dictionary")
+    Set allV = CreateObject("Scripting.Dictionary")
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            ix = c_SD(i) - fl.f + 1
+            dq(ix) = dq(ix) + c_Q(i)
+            tot = tot + c_Q(i)
+            k = CDbl(ix) * 10000000# + c_Vn(i)
+            If Not st.Exists(k) Then
+                st.Add k, 1
+                dvn(ix) = dvn(ix) + 1
+            End If
+            If Not allV.Exists(c_Vn(i)) Then allV.Add c_Vn(i), 1
+        End If
+    Next i
+
+    For i = 1 To nD
+        If dq(i) > 0 Then m = m + 1
+    Next i
+    If m = 0 Then
+        co.Visible = False
+        Exit Sub
+    End If
+    co.Visible = True
+    skip = 0
+    If m > 366 Then skip = m - 366: m = 366
+
+    ReDim arr(1 To m + 1, 1 To 4)
+    arr(1, 1) = "Date": arr(1, 2) = "Defects": arr(1, 3) = "Vehicles": arr(1, 4) = "Defect rate"
+    r = 0
+    For i = 1 To nD
+        If dq(i) > 0 Then
+            If skip > 0 Then
+                skip = skip - 1
+            Else
+                r = r + 1
+                veh = dvn(i)
+                If veh > 0 Then rate = dq(i) / veh Else rate = 0
+                arr(r + 1, 1) = Format$(CDate(fl.f + i - 1), "dd/mm")
+                arr(r + 1, 2) = dq(i)
+                arr(r + 1, 3) = veh
+                arr(r + 1, 4) = rate
+            End If
+        End If
+    Next i
+    calc.Cells(1, C0).Resize(m + 1, 4).Value = arr
+
+    cht.ChartType = xlColumnClustered
+    Set s1 = cht.SeriesCollection.NewSeries
+    s1.Name = "So loi (Defects)"
+    s1.XValues = calc.Range(calc.Cells(2, C0), calc.Cells(m + 1, C0))
+    s1.Values = calc.Range(calc.Cells(2, C0 + 1), calc.Cells(m + 1, C0 + 1))
+    s1.Format.Fill.ForeColor.RGB = RGB(192, 57, 43)
+    s1.HasDataLabels = True
+    s1.DataLabels.Font.Size = 8
+    Set s2 = cht.SeriesCollection.NewSeries
+    s2.Name = "So xe (Vehicles)"
+    s2.XValues = calc.Range(calc.Cells(2, C0), calc.Cells(m + 1, C0))
+    s2.Values = calc.Range(calc.Cells(2, C0 + 2), calc.Cells(m + 1, C0 + 2))
+    s2.Format.Fill.ForeColor.RGB = RGB(31, 119, 180)
+    s2.HasDataLabels = True
+    s2.DataLabels.Font.Size = 8
+    Set s3 = cht.SeriesCollection.NewSeries
+    s3.Name = "Ti le loi / xe"
+    s3.XValues = calc.Range(calc.Cells(2, C0), calc.Cells(m + 1, C0))
+    s3.Values = calc.Range(calc.Cells(2, C0 + 3), calc.Cells(m + 1, C0 + 3))
+    s3.ChartType = xlLineMarkers
+    s3.AxisGroup = xlSecondary
+    s3.Format.Line.ForeColor.RGB = RGB(255, 140, 0)
+    s3.Format.Line.Weight = 2.25
+    s3.MarkerStyle = xlMarkerStyleCircle
+    s3.MarkerSize = 6
+    s3.MarkerBackgroundColor = RGB(255, 140, 0)
+    s3.MarkerForegroundColor = RGB(255, 140, 0)
+    s3.HasDataLabels = True
+    For i = 1 To m
+        dft = arr(i + 1, 2): veh = CLng(arr(i + 1, 3)): rate = arr(i + 1, 4)
+        pct = Round(rate * 100, 1)
+        With s3.Points(i).DataLabel
+            .Text = CStr(pct) & "% (" & CStr(Round(dft, 2)) & "/" & CStr(veh) & ")"
+            .Position = xlLabelPositionAbove
+            .Font.Size = 8
+            .Font.Bold = True
+            .Font.Color = RGB(200, 90, 0)
+        End With
+    Next i
+
+    On Error Resume Next
+    cht.Axes(xlValue, xlSecondary).TickLabels.NumberFormat = "0%"
+    cht.Axes(xlValue, xlSecondary).HasTitle = True
+    cht.Axes(xlValue, xlSecondary).AxisTitle.Text = "Ti le loi / xe"
+    cht.Axes(xlValue, xlPrimary).HasTitle = True
+    cht.Axes(xlValue, xlPrimary).AxisTitle.Text = "So luong"
+    On Error GoTo 0
+
+    If allV.Count > 0 Then totRate = tot / allV.Count Else totRate = 0
+    cht.HasTitle = True
+    cht.ChartTitle.Text = "DEFECT RATE PER VEHICLE  |  Total: " & CStr(Round(totRate * 100, 1)) & "% (" & CStr(Round(tot, 2)) & "/" & CStr(allV.Count) & ")"
+    cht.HasLegend = True
+    cht.Legend.Position = xlLegendPositionBottom
+End Sub
+
+'=====================================================================
+' THEO MAU SON XE (cot AV:AX). Mau thanh = Hex trong MASTER > tblColors (khong co -> xam)
+'=====================================================================
+Private Function EnsureColorChart(ByVal ws As Worksheet) As ChartObject
+    Dim co As ChartObject, rng As Range
+    Set rng = ws.Range(RNG_COLOR)
+    On Error Resume Next
+    Set co = ws.ChartObjects("chtByPaintColor")
+    On Error GoTo 0
+    If co Is Nothing Then
+        Set co = ws.ChartObjects.Add(rng.Left + 2, rng.Top + 2, rng.Width - 4, rng.Height - 4)
+        co.Name = "chtByPaintColor"
+        With co.Chart
+            .ChartType = xlBarClustered
+            .HasTitle = True
+            .ChartTitle.Text = "DEFECT RATIO BY PAINT COLOR"
+            .ChartTitle.Font.Size = 11
+            .ChartTitle.Font.Bold = True
+            .HasLegend = False
+        End With
+        On Error Resume Next
+        co.Chart.ChartArea.Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+        co.Chart.ChartArea.Format.Line.ForeColor.RGB = RGB(200, 200, 200)
+        co.Chart.ChartArea.Font.Size = 9
+        On Error GoTo 0
+    Else
+        co.Left = rng.Left + 2: co.Top = rng.Top + 2
+        co.Width = rng.Width - 4: co.Height = rng.Height - 4
+    End If
+    co.Placement = xlMoveAndSize
+    Set EnsureColorChart = co
+End Function
+
+Public Sub CreateColorChart(ByVal ws As Worksheet)
+    Dim co As ChartObject
+    Set co = EnsureColorChart(ws)
+End Sub
+
+'Doc bang mau 1 lan: ten mau -> RGB
+Private Function PaintMap() As Object
+    Dim d As Object, lo As ListObject, dat As Variant, i As Long, h As String
+    Set d = NewDict()
+    Set lo = DashTryTable(SH_MASTER, TBL_COLORS)
+    If Not lo Is Nothing Then
+        If Not lo.DataBodyRange Is Nothing Then
+            dat = lo.DataBodyRange.Value2
+            For i = 1 To UBound(dat, 1)
+                h = Replace(Trim$(CStr(dat(i, 2))), "#", "")
+                If Len(h) = 6 And Len(Trim$(CStr(dat(i, 1)))) > 0 Then
+                    On Error Resume Next
+                    d(Trim$(CStr(dat(i, 1)))) = RGB(CLng("&H" & Mid$(h, 1, 2)), CLng("&H" & Mid$(h, 3, 2)), CLng("&H" & Mid$(h, 5, 2)))
+                    On Error GoTo 0
+                End If
+            Next i
+        End If
+    End If
+    Set PaintMap = d
+End Function
+
+Public Sub UpdateColorChart(ByVal ws As Worksheet, ByVal calc As Worksheet)
+    Dim fl As TFilter, co As ChartObject, cht As Chart, s As Series
+    Dim cq() As Double, cv() As Long, ids() As Long, st As Object, pm As Object
+    Dim n As Long, i As Long, g As Long, arr() As Variant, tot As Double, k As Double, clr As Long
+    Const C0 As Long = 48
+
+    If Not GetFl(ws, BLK_COLOR, fl) Then Exit Sub
+    Set co = EnsureColorChart(ws)
+    Set cht = co.Chart
+    ClearSeries cht
+    ClearCalcCols calc, C0, C0 + 2
+
+    ReDim cq(1 To nColor + 1): ReDim cv(1 To nColor + 1)
+    Set st = CreateObject("Scripting.Dictionary")
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            g = c_Co(i)
+            cq(g) = cq(g) + c_Q(i)
+            tot = tot + c_Q(i)
+            k = CDbl(g) * 10000000# + c_Vn(i)
+            If Not st.Exists(k) Then
+                st.Add k, 1
+                cv(g) = cv(g) + 1
+            End If
+        End If
+    Next i
+    n = TopIds(cq, nColor, nmColor, ids)
+    If n = 0 Then
+        co.Visible = False
+        Exit Sub
+    End If
+    co.Visible = True
+    If n > 15 Then n = 15
+
+    ReDim arr(1 To n + 1, 1 To 3)
+    arr(1, 1) = "Paint color": arr(1, 2) = "Defects": arr(1, 3) = "Vehicles"
+    For i = 1 To n
+        arr(i + 1, 1) = nmColor(ids(i)): arr(i + 1, 2) = cq(ids(i)): arr(i + 1, 3) = cv(ids(i))
+    Next i
+    calc.Cells(1, C0).Resize(n + 1, 3).Value = arr
+
+    Set pm = PaintMap()
+    cht.ChartType = xlBarClustered
+    Set s = cht.SeriesCollection.NewSeries
+    s.Name = "Defects"
+    s.XValues = calc.Range(calc.Cells(2, C0), calc.Cells(n + 1, C0))
+    s.Values = calc.Range(calc.Cells(2, C0 + 1), calc.Cells(n + 1, C0 + 1))
+    s.HasDataLabels = True
+    For i = 1 To n
+        If pm.Exists(nmColor(ids(i))) Then clr = CLng(pm(nmColor(ids(i)))) Else clr = RGB(166, 166, 166)
+        With s.Points(i)
+            .Format.Fill.ForeColor.RGB = clr
+            .Format.Line.Visible = msoTrue
+            .Format.Line.ForeColor.RGB = RGB(120, 120, 120)
+            .Format.Line.Weight = 0.75
+            If tot > 0 Then
+                .DataLabel.Text = CStr(Round(cq(ids(i)) / tot * 100, 1)) & "% (" & CStr(Round(cq(ids(i)), 2)) & "/" & CStr(Round(tot, 2)) & ")"
+            End If
+            .DataLabel.Position = xlLabelPositionOutsideEnd
+            .DataLabel.Font.Size = 8
+        End With
+    Next i
+    On Error Resume Next
+    cht.Axes(xlCategory).ReversePlotOrder = True
+    cht.Axes(xlValue).HasMajorGridlines = False
+    On Error GoTo 0
+    cht.HasLegend = False
+    cht.HasTitle = True
+    cht.ChartTitle.Text = "DEFECT RATIO BY PAINT COLOR"
+End Sub
+
+'=====================================================================
+' VEHICLE DEFECT HEATMAP (MAPPING) - 1 bo loc rieng cho ca vung (khoi BLK_HEAT)
+' Top 3 vi tri loi (o Grid) cho tung Defect Type, tung Model. Hinh xe chi chup lai khi bam REFRESH (showMsg = True).
+'=====================================================================
+Private Sub HeatAggregate(ByRef fl As TFilter)
+    Dim i As Long, k As Double, nk As Variant, q As Double
+    Dim num As Object, t As Double, x As Long, y As Long, d As Long, m As Long
+    Set hDefQty = NewDict(): Set hModelQty = NewDict(): Set hHeat = NewDict()
+    Set num = CreateObject("Scripting.Dictionary")
+    For i = 1 To c_N
+        If RowCode(i, fl) = 1 Then
+            q = c_Q(i)
+            AddTo hDefQty, nmDef(c_Df(i)), q
+            AddTo hModelQty, nmModel(c_Md(i)), q
+            If c_X(i) > 0 And c_Y(i) > 0 And c_X(i) < 1000 And c_Y(i) < 1000 And c_Df(i) < 1000 Then
+                k = ((CDbl(c_Md(i)) * 1000# + c_Df(i)) * 1000# + c_Y(i)) * 1000# + c_X(i)
+                If num.Exists(k) Then num(k) = CDbl(num(k)) + q Else num.Add k, q
+            End If
+        End If
+    Next i
+    For Each nk In num.Keys
+        t = CDbl(nk)
+        x = CLng(t - Int(t / 1000#) * 1000#): t = Int(t / 1000#)
+        y = CLng(t - Int(t / 1000#) * 1000#): t = Int(t / 1000#)
+        d = CLng(t - Int(t / 1000#) * 1000#): m = CLng(Int(t / 1000#))
+        hHeat.Add nmModel(m) & "|" & nmDef(d) & "|" & y & "," & x, CDbl(num(nk))
+    Next nk
+End Sub
+
+Public Sub UpdateHeatmap(ByVal ws As Worksheet, ByVal showMsg As Boolean)
+    Dim fl As TFilter, mdl As Object, grp As Object, nSkip As Long
+    Dim defs() As String, vsD() As Double, nAll As Long, nD As Long
+    Dim mods() As String, nM As Long, k As Variant
+    Dim availW As Double, availH As Double, legendH As Double, hmAvail As Double
+    Dim pics() As Shape, asp() As Double, perRow As Long, nTileRows As Long
+    Dim i As Long, tr As Long, tc As Long, tileW As Double, sumAsp As Double, mx As Double
+    Dim yRow() As Double, x As Double, y As Double
+    Dim info As Variant, s As Shape, pic As Shape, dd As Long, rr As Long
+    Dim t As Variant, key As String, occ As Object, n As Long, base As Double, sz As Double
+    Dim mx0 As Double, my0 As Double, rowN As Long, colN As Long, v As Double, clr As Long, tip As String
+    Dim noteAddr As String
+
+    On Error GoTo EH
+    If Not GetFl(ws, BLK_HEAT, fl) Then Exit Sub
+    noteAddr = "A" & ROW_HM_NOTE
+
+    availW = ws.Range("O1").Left - ws.Range("A1").Left - 8
+    availH = ws.Rows(ROW_HM_END + 1).Top - ws.Rows(HM_FIRST_ROW).Top - 6
+    If availH < 120 Then
+        If showMsg Then MsgBox "Vung Vehicle Heatmap qua thap (hang " & HM_FIRST_ROW & " den " & ROW_HM_END & "). Hay tang ROW_HM_END.", vbExclamation, "Dashboard"
+        GoTo CLEANUP
+    End If
+
+    HmClearShapes ws
+    ws.Range(noteAddr).Value = "So 1-2-3 = thu hang vi tri loi (o Grid) cua tung Defect Type, theo tung Model. Mau = Defect Type (Config). Re chuot len so de xem Cell ID."
+
+    HeatAggregate fl
+    HmDeleteStalePics ws, hModelQty
+    If hHeat.Count = 0 Or hModelQty.Count = 0 Then
+        ws.Range(noteAddr).Value = "Khong co du lieu phu hop bo loc hien tai."
+        GoTo CLEANUP
+    End If
+
+    Set mdl = HmReadModels()
+    HmBuildTop3 mdl, grp, nSkip
+
+    'Defect Type theo tong giam dan (toi da HM_MAX_TYPES)
+    nAll = SortDictKeys(hDefQty, defs, vsD, True)
+    nD = nAll
+    If nD > HM_MAX_TYPES Then nD = HM_MAX_TYPES
+    If nD = 0 Then GoTo CLEANUP
+
+    'Danh sach Model co du lieu, theo thu tu tblModels
+    ReDim mods(1 To hModelQty.Count)
+    For Each k In mdl.Keys
+        If hModelQty.Exists(CStr(k)) Then
+            nM = nM + 1
+            mods(nM) = CStr(k)
+        End If
+    Next k
+    If nM = 0 Then
+        ws.Range(noteAddr).Value = "Model trong du lieu khong co trong MASTER > tblModels nen khong ve duoc heatmap."
+        GoTo CLEANUP
+    End If
+
+    'Hinh nen cho tung Model
+    ReDim pics(1 To nM)
+    ReDim asp(1 To nM)
+    For i = 1 To nM
+        info = mdl(mods(i))
+        Set pics(i) = HmModelPicture(ws, mods(i), CStr(info(2)), showMsg)
+        If pics(i) Is Nothing Then
+            If showMsg Then MsgBox "Khong lay duoc hinh Master '" & CStr(info(2)) & "' cua Model " & mods(i) & ".", vbExclamation, "Dashboard"
+            asp(i) = 0.5
+        Else
+            asp(i) = pics(i).Height / pics(i).Width
+        End If
+    Next i
+
+    'Bo cuc: legend, roi cac o (tile) 1 hoac 2 cot
+    legendH = HmDrawLegend(ws, defs, nD, availW)
+    hmAvail = availH - legendH - 4
+    If nM = 1 Then perRow = 1 Else perRow = 2
+    nTileRows = (nM + perRow - 1) \ perRow
+    tileW = (availW - HM_GAP * (perRow - 1)) / perRow
+    ReDim yRow(0 To nTileRows - 1)
+    For tr = 0 To nTileRows - 1
+        mx = 0
+        For tc = 0 To perRow - 1
+            i = tr * perRow + tc + 1
+            If i <= nM Then
+                If asp(i) > mx Then mx = asp(i)
+            End If
+        Next tc
+        sumAsp = sumAsp + mx
+    Next tr
+    If tileW * sumAsp + nTileRows * HM_TITLE_H + HM_GAP * (nTileRows - 1) > hmAvail Then
+        tileW = (hmAvail - nTileRows * HM_TITLE_H - HM_GAP * (nTileRows - 1)) / sumAsp
+    End If
+    If tileW < 120 Then
+        If showMsg Then MsgBox "Vung Vehicle Heatmap qua thap cho " & nM & " Model. Hay tang ROW_HM_END.", vbExclamation, "Dashboard"
+        GoTo CLEANUP
+    End If
+
+    y = ws.Rows(HM_FIRST_ROW).Top + 2 + legendH + 4
+    For tr = 0 To nTileRows - 1
+        yRow(tr) = y
+        mx = 0
+        For tc = 0 To perRow - 1
+            i = tr * perRow + tc + 1
+            If i <= nM Then
+                If asp(i) > mx Then mx = asp(i)
+            End If
+        Next tc
+        y = y + HM_TITLE_H + tileW * mx + HM_GAP
+    Next tr
+
+    base = tileW / 45
+    If base < 11 Then base = 11
+    If base > 20 Then base = 20
+    Set occ = CreateObject("Scripting.Dictionary")
+
+    For i = 1 To nM
+        tr = (i - 1) \ perRow
+        tc = (i - 1) Mod perRow
+        x = ws.Range("A1").Left + 2 + tc * (tileW + HM_GAP)
+        info = mdl(mods(i))
+
+        'tieu de o
+        Set s = ws.Shapes.AddShape(msoShapeRectangle, x, yRow(tr), tileW, HM_TITLE_H)
+        With s
+            .Name = "HM_T_" & mods(i)
+            .Fill.ForeColor.RGB = RGB(31, 56, 100)
+            .Line.Visible = msoFalse
+            .Placement = xlMove
+            With .TextFrame2
+                .MarginLeft = 4: .MarginRight = 4: .MarginTop = 0: .MarginBottom = 0
+                .VerticalAnchor = msoAnchorMiddle
+                .WordWrap = msoFalse
+                .TextRange.Text = mods(i) & "  (" & info(0) & " x " & info(1) & ")  -  " & Format$(CDbl(hModelQty(mods(i))), "#,##0")
+                .TextRange.Font.Size = 9
+                .TextRange.Font.Bold = msoTrue
+                .TextRange.Font.Fill.ForeColor.RGB = RGB(255, 255, 255)
+                .TextRange.ParagraphFormat.Alignment = msoAlignLeft
+            End With
+        End With
+
+        'hinh nen
+        Set pic = pics(i)
+        If Not pic Is Nothing Then
+            With pic
+                .LockAspectRatio = msoFalse
+                .Left = x
+                .Top = yRow(tr) + HM_TITLE_H
+                .Width = tileW
+                .Height = tileW * asp(i)
+                .Line.Visible = msoTrue
+                .Line.ForeColor.RGB = RGB(150, 150, 150)
+                .Line.Weight = 0.75
+            End With
+            mx0 = pic.Left: my0 = pic.Top
+
+            'marker Top 3 cho tung Defect Type
+            For dd = 1 To nD
+                key = mods(i) & "|" & defs(dd)
+                If grp.Exists(key) Then
+                    t = grp(key)
+                    clr = DefectColor(defs(dd))
+                    For rr = 1 To 3
+                        v = t(rr, 1)
+                        If v > 0 Then
+                            rowN = CLng(t(rr, 2)): colN = CLng(t(rr, 3))
+                            sz = base * (1 - 0.15 * (rr - 1))
+                            n = 0
+                            If occ.Exists(i & "|" & rowN & "," & colN) Then n = occ(i & "|" & rowN & "," & colN)
+                            occ(i & "|" & rowN & "," & colN) = n + 1
+                            Set s = ws.Shapes.AddShape(msoShapeOval, _
+                                    mx0 + (colN - 0.5) / CLng(info(1)) * pic.Width + n * sz * 0.45 - sz / 2, _
+                                    my0 + (rowN - 0.5) / CLng(info(0)) * pic.Height - sz / 2, sz, sz)
+                            tip = mods(i) & " - " & defs(dd) & " - hang " & rr & " - " & ColumnLetter(colN) & rowN & " (" & CStr(CLng(v)) & ")"
+                            HmStyleMarker s, "HM_M_" & i & "_" & dd & "_" & rr, CStr(rr), clr, tip, sz
+                        End If
+                    Next rr
+                End If
+            Next dd
+        End If
+    Next i
+
+    If nSkip > 0 Then
+        ws.Range(noteAddr).Value = ws.Range(noteAddr).Value & "  (Bo qua " & nSkip & " ban ghi ngoai Grid)"
+    End If
+CLEANUP:
+    Application.CutCopyMode = False
+    Exit Sub
+EH:
+    If showMsg Then MsgBox "Heatmap loi: " & Err.Description, vbExclamation, "Dashboard"
+    Resume CLEANUP
+End Sub
+
+'Model -> Array(Rows, Cols, ImageShapeName), thu tu theo MASTER > tblModels
+Private Function HmReadModels() As Object
+    Dim d As Object, lo As ListObject, dat As Variant, i As Long, nm As String
+    Dim cM As Long, cR As Long, cC As Long, cI As Long
+    Set d = NewDict()
+    Set lo = DashTable(SH_MASTER, TBL_MODELS)
+    If Not lo.DataBodyRange Is Nothing Then
+        cM = DashColIndex(lo, "Model")
+        cR = DashColIndex(lo, "Rows")
+        cC = DashColIndex(lo, "Cols")
+        cI = DashColIndex(lo, "ImageShapeName")
+        dat = lo.DataBodyRange.Value2
+        For i = 1 To UBound(dat, 1)
+            nm = Trim$(CStr(dat(i, cM)))
+            If Len(nm) > 0 And IsNumeric(dat(i, cR)) And IsNumeric(dat(i, cC)) Then
+                If CLng(dat(i, cR)) >= 1 And CLng(dat(i, cC)) >= 1 And Not d.Exists(nm) Then
+                    d.Add nm, Array(CLng(dat(i, cR)), CLng(dat(i, cC)), Trim$(CStr(dat(i, cI))))
+                End If
+            End If
+        Next i
+    End If
+    Set HmReadModels = d
+End Function
+
+'grp("Model|DefectType") = mang 3x3: (hang thu, 1 = so loi / 2 = hang Grid / 3 = cot Grid)
+Private Sub HmBuildTop3(ByVal mdl As Object, ByRef grp As Object, ByRef nSkip As Long)
+    Dim k As Variant, p() As String, rc() As String, gk As String
+    Dim r As Long, c As Long, v As Double, info As Variant
+    Dim t As Variant, blank(1 To 3, 1 To 3) As Double
+    Set grp = NewDict()
+    nSkip = 0
+    For Each k In hHeat.Keys
+        p = Split(CStr(k), "|")
+        If UBound(p) = 2 Then
+            If mdl.Exists(p(0)) Then
+                rc = Split(p(2), ",")
+                r = CLng(rc(0)): c = CLng(rc(1))
+                info = mdl(p(0))
+                If r < 1 Or r > CLng(info(0)) Or c < 1 Or c > CLng(info(1)) Then
+                    nSkip = nSkip + 1
+                Else
+                    v = CDbl(hHeat(k))
+                    gk = p(0) & "|" & p(1)
+                    If grp.Exists(gk) Then
+                        t = grp(gk)
+                    Else
+                        Erase blank
+                        t = blank
+                    End If
+                    HmInsertTop3 t, v, r, c
+                    grp(gk) = t
+                End If
+            End If
+        End If
+    Next k
+End Sub
+
+Private Sub HmInsertTop3(ByRef t As Variant, ByVal v As Double, ByVal r As Long, ByVal c As Long)
+    Dim p As Long, q As Long
+    For p = 1 To 3
+        If v > t(p, 1) Then
+            For q = 3 To p + 1 Step -1
+                t(q, 1) = t(q - 1, 1): t(q, 2) = t(q - 1, 2): t(q, 3) = t(q - 1, 3)
+            Next q
+            t(p, 1) = v: t(p, 2) = r: t(p, 3) = c
+            Exit Sub
+        End If
+    Next p
+End Sub
+
+Private Function HmFindShape(ByVal ws As Worksheet, ByVal nm As String) As Shape
+    On Error Resume Next
+    Set HmFindShape = ws.Shapes(nm)
+    On Error GoTo 0
+End Function
+
+'Uu tien hinh that; hinh tam (AutoShape) chi dung khi chua co hinh that
+Private Function HmFindImage(ByVal wm As Worksheet, ByVal nm As String) As Shape
+    Dim s As Shape, temp As Shape
+    For Each s In wm.Shapes
+        If StrComp(s.Name, nm, vbTextCompare) = 0 Then
+            If s.Type = msoAutoShape Then
+                If temp Is Nothing Then Set temp = s
+            Else
+                Set HmFindImage = s
+                Exit Function
+            End If
+        End If
+    Next s
+    Set HmFindImage = temp
+End Function
+
+'Copy hinh Master cua Model vao Dashboard (tam bat hien thi neu dang an, roi tra lai nhu cu).
+'Chi copy lai khi force = True (nut REFRESH) hoac chua co hinh.
+Private Function HmModelPicture(ByVal ws As Worksheet, ByVal model As String, ByVal imgName As String, _
+                                ByVal force As Boolean) As Shape
+    Dim nm As String, s As Shape, src As Shape, wm As Worksheet, wasVis As Boolean
+    Dim tries As Long, ok As Boolean
+    nm = "HM_PIC_" & model
+    Set s = HmFindShape(ws, nm)
+    If Not s Is Nothing Then
+        If Not force Then
+            Set HmModelPicture = s
+            Exit Function
+        End If
+        s.Delete
+        Set s = Nothing
+    End If
+    If Len(imgName) = 0 Then Exit Function
+    Set wm = DashSheet(SH_MAP)
+    Set src = HmFindImage(wm, imgName)
+    If src Is Nothing Then Exit Function
+
+    wasVis = (src.Visible = msoTrue)
+    If Not wasVis Then src.Visible = msoTrue
+    For tries = 1 To 3
+        On Error Resume Next
+        Err.Clear
+        src.Copy
+        If Err.Number = 0 Then ws.Paste Destination:=ws.Range("A" & HM_FIRST_ROW)
+        ok = (Err.Number = 0)
+        On Error GoTo 0
+        If ok Then Exit For
+        DoEvents
+    Next tries
+    On Error Resume Next
+    If Not wasVis Then src.Visible = msoFalse
+    On Error GoTo 0
+    If Not ok Then Exit Function
+
+    Set s = ws.Shapes(ws.Shapes.Count)
+    s.Name = nm
+    s.Placement = xlMove
+    Set HmModelPicture = s
+End Function
+
+'Xoa marker / tieu de / legend (giu hinh nen da copy)
+Private Sub HmClearShapes(ByVal ws As Worksheet)
+    Dim i As Long, nm As String
+    For i = ws.Shapes.Count To 1 Step -1
+        nm = ws.Shapes(i).Name
+        If Left$(nm, 5) = "HM_M_" Or Left$(nm, 5) = "HM_T_" Or Left$(nm, 5) = "HM_L_" Then ws.Shapes(i).Delete
+    Next i
+End Sub
+
+'Xoa hinh nen cua Model khong con hien thi
+Private Sub HmDeleteStalePics(ByVal ws As Worksheet, ByVal keep As Object)
+    Dim i As Long, nm As String
+    For i = ws.Shapes.Count To 1 Step -1
+        nm = ws.Shapes(i).Name
+        If Left$(nm, 7) = "HM_PIC_" Then
+            If Not keep.Exists(Mid$(nm, 8)) Then ws.Shapes(i).Delete
+        End If
+    Next i
+End Sub
+
+Private Function HmDrawLegend(ByVal ws As Worksheet, ByRef defs() As String, ByVal nD As Long, _
+                              ByVal availW As Double) As Double
+    Dim i As Long, x As Double, y As Double, w As Double, x0 As Double, y0 As Double
+    Dim clr As Long, s As Shape
+    x0 = ws.Range("A1").Left + 2
+    y0 = ws.Rows(HM_FIRST_ROW).Top + 2
+    x = x0: y = y0
+    For i = 1 To nD
+        w = Len(defs(i)) * 5.6 + 18
+        If w < 44 Then w = 44
+        If x + w > x0 + availW And x > x0 Then
+            x = x0
+            y = y + 18
+        End If
+        clr = DefectColor(defs(i))
+        Set s = ws.Shapes.AddShape(msoShapeRoundedRectangle, x, y, w, 15)
+        With s
+            .Name = "HM_L_" & i
+            .Fill.ForeColor.RGB = clr
+            .Line.Visible = msoFalse
+            .Placement = xlMove
+            With .TextFrame2
+                .MarginLeft = 2: .MarginRight = 2: .MarginTop = 0: .MarginBottom = 0
+                .VerticalAnchor = msoAnchorMiddle
+                .WordWrap = msoFalse
+                .TextRange.Text = defs(i)
+                .TextRange.Font.Size = 8
+                .TextRange.Font.Bold = msoTrue
+                .TextRange.Font.Fill.ForeColor.RGB = HmTextColor(clr)
+                .TextRange.ParagraphFormat.Alignment = msoAlignCenter
+            End With
+        End With
+        x = x + w + 6
+    Next i
+    HmDrawLegend = (y - y0) + 15
+End Function
+
+Private Sub HmStyleMarker(ByVal s As Shape, ByVal nm As String, ByVal txt As String, _
+                          ByVal clr As Long, ByVal tip As String, ByVal sz As Double)
+    With s
+        .Name = nm
+        .Fill.ForeColor.RGB = clr
+        .Line.ForeColor.RGB = RGB(255, 255, 255)
+        .Line.Weight = 1.25
+        .Placement = xlMove
+        .AlternativeText = tip
+        With .TextFrame2
+            .MarginLeft = 0: .MarginRight = 0: .MarginTop = 0: .MarginBottom = 0
+            .VerticalAnchor = msoAnchorMiddle
+            .WordWrap = msoFalse
+            With .TextRange
+                .Text = txt
+                .Font.Size = IIf(sz >= 14, 9, 8)
+                .Font.Bold = msoTrue
+                .Font.Fill.ForeColor.RGB = HmTextColor(clr)
+                .ParagraphFormat.Alignment = msoAlignCenter
+            End With
+        End With
+    End With
+End Sub
+
+Private Function HmTextColor(ByVal clr As Long) As Long
+    Dim lum As Double
+    lum = 0.299 * (clr And 255) + 0.587 * ((clr \ 256) And 255) + 0.114 * ((clr \ 65536) And 255)
+    If lum > 150 Then HmTextColor = RGB(0, 0, 0) Else HmTextColor = RGB(255, 255, 255)
+End Function
+<<<<<<<<<<<<<<<<<<<<<<<<<<< HET CODE KHOI 3/5 <<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+====================================================================================================
+KHOI 4/5: Module5 (modDashboard)
+====================================================================================================
+>>>>>>>>>>>>>>>>>>>>>>>>>>> BAT DAU CODE KHOI 4/5 >>>>>>>>>>>>>>>>>>>>>>>>>>>
+Option Explicit
+Private mDcYear As Long                  'lich chon ngay (Shape): nam / thang dang hien, o dich
+Private mDcMonth As Long
+Private mDcTarget As String
+'=====================================================================
+' DASHBOARD - MODULE CHINH (v2): khoi tao, bo cuc, lam moi, xuat PDF, lich
+' Moi bieu do / bang co BO LOC RIENG (hang vang ngay tren khoi). Doi bo loc cua khoi nao
+' -> CHI khoi do duoc tinh lai. Nut REFRESH doc lai du lieu va ve lai tat ca (ke ca hinh xe heatmap).
+' Cach dung: chay InitializeDashboard mot lan; sau do dung nut tren sheet Dashboard.
+'=====================================================================
+
+'=====================================================================
+' 1. CAC THAO TAC NGUOI DUNG (gan cho nut / su kien)
+'=====================================================================
+Public Sub RefreshDashboard()
+    RunAll True, True
+End Sub
+
+Public Sub UpdateDashboard()
+    'Cap nhat tat ca khoi (khong ep doc lai du lieu neu khong co thay doi)
+    RunAll False, False
+End Sub
+
+Public Sub DashboardOnActivate()
+    If LCase$(Trim$(CStr(CfgValue("AutoRefreshOnActivate", "Yes")))) = "yes" Then RunAll False, False
+End Sub
+
+Public Sub ResetDashboardFilters()
+    On Error GoTo EH
+    FastOn
+    SetFilterDefaults DashSheet(SH_DASH)
+    FastOff
+    RunAll False, False
+    Exit Sub
+EH:
+    FastOff
+    MsgBox "ResetDashboardFilters loi: " & Err.Description, vbCritical, "Dashboard"
+End Sub
+
+'Goi tu Worksheet_Change: tim khoi co bo loc vua doi va chi cap nhat khoi do
+Public Sub UpdateBlocksFromChange(ByVal Target As Range)
+    Dim ws As Worksheet, b As Long, rg As Range, hit As Long, nHit As Long
+    Set ws = Target.Worksheet
+    For b = 1 To BLK_COUNT
+        Set rg = ws.Range(FilterCell(ws, b, FLD_FROM), FilterCell(ws, b, BlockFieldCount(b) - 1))
+        If Not Intersect(Target, rg) Is Nothing Then
+            hit = b
+            nHit = nHit + 1
+        End If
+    Next b
+    If nHit = 0 Then Exit Sub
+    If nHit = 1 Then UpdateBlockOnly hit Else RunAll False, False
+End Sub
+
+Private Sub SyncColors(ByVal force As Boolean)
+    Dim d As Object, i As Long
+    If Not force Then
+        If Not gDefColors Is Nothing Then Exit Sub
+    End If
+    gDashStep = "mau Defect Type (Config)"
+    Set d = NewDict()
+    For i = 1 To nDef
+        d(nmDef(i)) = True
+    Next i
+    SyncDefectColors d
+End Sub
+
+Private Sub DoBlock(ByVal ws As Worksheet, ByVal b As Long, ByVal showMsg As Boolean)
+    Dim calc As Worksheet
+    Set calc = DashSheet(SH_CALC)
+    gDashStep = BlockName(b)
+    Select Case b
+        Case BLK_KPI: UpdateKPI ws
+        Case BLK_TRSHIFT: UpdateTrendShift ws, calc
+        Case BLK_TRDEF: UpdateTrendDefect ws, calc
+        Case BLK_SUMMARY: UpdateSummary ws
+        Case BLK_BYSHIFT: UpdateByShift ws, calc
+        Case BLK_BYMODEL: UpdateByModel ws, calc
+        Case BLK_PIE: UpdatePieChart ws, calc
+        Case BLK_RATE: UpdateRateChart ws, calc
+        Case BLK_COLOR: UpdateColorChart ws, calc
+        Case BLK_MATRIX: UpdateMatrix ws
+        Case BLK_HEAT: UpdateHeatmap ws, showMsg
+        Case BLK_DETAIL: UpdateDetail ws
+    End Select
+End Sub
+
+'Cap nhat MOT khoi (neu du lieu vua doi thi cap nhat tat ca)
+Public Sub UpdateBlockOnly(ByVal b As Long)
+    Dim ws As Worksheet, k As Long
+    On Error GoTo EH
+    FastOn
+    If Not DashSheetExists(SH_DASH) Then GoTo CLEANUP
+    If Not EnsureCache(False) Then GoTo CLEANUP
+    Set ws = DashSheet(SH_DASH)
+    SyncColors gCacheRebuilt
+    Application.StatusBar = False
+    If gCacheRebuilt Then
+        For k = 1 To BLK_COUNT
+            DoBlock ws, k, False
+        Next k
+    Else
+        DoBlock ws, b, False
+    End If
+    gDashStep = "tieu de / trang thai"
+    UpdateHeaderStatus
+CLEANUP:
+    FastOff
+    Exit Sub
+EH:
+    MsgBox "Dashboard loi: " & Err.Description & vbCrLf & "Buoc: " & gDashStep, vbCritical, "Dashboard"
+    Resume CLEANUP
+End Sub
+
+Private Function RunAll(ByVal showMsg As Boolean, ByVal force As Boolean) As Boolean
+    Dim ws As Worksheet, b As Long
+    On Error GoTo EH
+    FastOn
+    gDashStep = "kiem tra sheet"
+    If Not (DashSheetExists(SH_DASH) And DashSheetExists(SH_CFG) And DashSheetExists(SH_CALC)) Then
+        MsgBox "Dashboard chua duoc khoi tao. Hay chay InitializeDashboard.", vbExclamation, "Dashboard"
+        GoTo CLEANUP
+    End If
+    If Not EnsureCache(force) Then GoTo CLEANUP
+
+    Set ws = DashSheet(SH_DASH)
+    SyncColors True
+    Application.StatusBar = False
+    For b = 1 To BLK_COUNT
+        DoBlock ws, b, showMsg
+    Next b
+    gDashStep = "tieu de / trang thai"
+    UpdateHeaderStatus
+    RunAll = True
+
+    If showMsg Then
+        If rRows = 0 Then
+            MsgBox "DATABASE (tblDefects) chua co du lieu.", vbInformation, "Dashboard"
+        End If
+        If rSkipped > 0 Then
+            MsgBox rSkipped & " dong trong tblDefects khong hop le (thieu Model / VIN / DefectType / CellID, Qty sai hoac khong xac dinh duoc ngay-ca) nen bi bo qua." & _
+                   vbCrLf & "Dong dau tien bi loi: dong " & rFirstBad & " cua sheet DATABASE.", vbExclamation, "Dashboard"
+        End If
+    End If
+
+CLEANUP:
+    FastOff
+    Exit Function
+EH:
+    MsgBox "Dashboard loi: " & Err.Description & vbCrLf & "Buoc: " & gDashStep, vbCritical, "Dashboard"
+    Resume CLEANUP
+End Function
+
+Private Sub UpdateHeaderStatus()
+    Dim ws As Worksheet, s As String
+    Set ws = DashSheet(SH_DASH)
+    s = "Last refresh: " & Format$(Now, "dd/mm/yyyy hh:nn:ss") & "     |     Rows: " & Format$(rRows, "#,##0") & _
+        "     |     Moi khoi co bo loc rieng (hang vang)"
+    If rSkipped > 0 Then s = s & "     |     Skipped (invalid): " & rSkipped
+    ws.Range("A3").Value = s
+End Sub
+
+Public Sub ExportDashboardPDF()
+    Dim ws As Worksheet, folder As String, f As String, lastRow As Long, nDet As Long
+    On Error GoTo EH
+    Set ws = DashSheet(SH_DASH)
+    folder = ThisWorkbook.Path
+    If Len(folder) = 0 Then folder = CurDir$
+    f = folder & Application.PathSeparator & "Dashboard_" & Format$(Now, "yyyymmdd_hhnnss") & ".pdf"
+    nDet = rDetailN
+    If nDet > 40 Then nDet = 40                         'PDF chi in 40 dong chi tiet dau
+    lastRow = ROW_DT_FIRST + nDet
+    If lastRow < ROW_DT_FIRST + 1 Then lastRow = ROW_DT_FIRST + 1
+    With ws.PageSetup
+        .PrintArea = "$A$1:$N$" & lastRow
+        .Orientation = xlPortrait
+        .Zoom = False
+        .FitToPagesWide = 1
+        .FitToPagesTall = False
+    End With
+    ws.ExportAsFixedFormat Type:=xlTypePDF, Filename:=f, Quality:=xlQualityStandard, _
+                           IncludeDocProperties:=True, IgnorePrintAreas:=False, OpenAfterPublish:=False
+    MsgBox "Da xuat PDF:" & vbCrLf & f, vbInformation, "Dashboard"
+    Exit Sub
+EH:
+    MsgBox "Xuat PDF loi: " & Err.Description & vbCrLf & "(Can co may in mac dinh / Microsoft Print to PDF)", vbExclamation, "Dashboard"
+End Sub
+
+'=====================================================================
+' 2. KHOI TAO
+'=====================================================================
+Public Sub InitializeDashboard()
+    On Error GoTo EH
+    If MsgBox("Khoi tao se tao / dung lai cac sheet Dashboard, Config, DASH_CALC (sheet an)." & vbCrLf & _
+              "Bo cuc va bo loc cua Dashboard duoc dat lai. Du lieu DATABASE va cac sheet khac KHONG bi anh huong." & vbCrLf & _
+              "Tiep tuc?", vbYesNo + vbQuestion, "Dashboard") <> vbYes Then Exit Sub
+
+    FastOn
+    gDashStep = "tao sheet"
+    EnsureDashSheets
+    gDashStep = "Config"
+    BuildConfigSheet
+    gDashStep = "DASH_CALC"
+    BuildCalcSheet
+    gDashStep = "bo cuc Dashboard"
+    BuildDashboardLayout DashSheet(SH_DASH)
+    gDashStep = "bieu do"
+    CreateCharts DashSheet(SH_DASH)
+    gDashStep = "nut bam"
+    AddDashButtons DashSheet(SH_DASH)
+    gDashStep = "bo loc mac dinh"
+    SetFilterDefaults DashSheet(SH_DASH)
+
+    gDashStep = "cua so"
+    On Error Resume Next
+    DashSheet(SH_DASH).Activate
+    With ActiveWindow
+        .FreezePanes = False
+        .ScrollRow = 1
+        .ScrollColumn = 1
+        .DisplayGridlines = False
+        .Zoom = 90
+    End With
+    DashSheet(SH_DASH).Range("A4").Select
+    ActiveWindow.FreezePanes = True                     'giu tieu de + nut (hang 1-3)
+    DashSheet(SH_DASH).Range("A7").Select
+    DashSheet(SH_CALC).Visible = xlSheetHidden
+    On Error GoTo EH
+
+    FastOff
+    RunAll True, True
+    Exit Sub
+EH:
+    FastOff
+    MsgBox "InitializeDashboard loi: " & Err.Description & vbCrLf & "Buoc: " & gDashStep, vbCritical, "Dashboard"
+End Sub
+
+Private Sub EnsureDashSheets()
+    Dim nm As Variant, ws As Worksheet
+    For Each nm In Array(SH_DASH, SH_CFG, SH_CALC)
+        If Not DashSheetExists(CStr(nm)) Then
+            Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+            ws.Name = CStr(nm)
+        End If
+    Next nm
+    DashSheet(SH_CALC).Visible = xlSheetVisible
+End Sub
+
+Private Sub BuildConfigSheet()
+    Dim ws As Worksheet, lo As ListObject
+    Set ws = DashSheet(SH_CFG)
+    ws.Cells.Font.Name = "Segoe UI"
+    ws.Cells.Font.Size = 10
+    ws.Range("A1").Value = "DASHBOARD CONFIG"
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 14
+
+    Set lo = DashEnsureTable(ws, TBL_DSET, "A3", Array("Setting", "Value", "Note"), _
+        Array(Array("TopN", 5, "So loai loi hien trong 'Defect Trend by Defect Type' (mac dinh o bo loc Top N cua khoi do, toi da 10)"), _
+              Array("StablePct", 5, "Thay doi (%) so voi ky truoc nam trong +/- gia tri nay thi coi la Stable"), _
+              Array("DetailMaxRows", 500, "So dong toi da cua bang Defect Detail (moi nhat truoc)"), _
+              Array("DefaultDays", 30, "So ngay mac dinh cua bo loc ngay khi Reset (To = hom nay)"), _
+              Array("CountMode", "Qty", "Qty = cong Qty cua tung dong (mac dinh); Records = moi dong tinh 1 loi"), _
+              Array("AutoRefreshOnActivate", "Yes", "Yes = tu cap nhat khi mo sheet Dashboard")))
+
+    DashEnsureTable ws, TBL_DCOL, "F3", Array("DefectType", "Color")
+    ws.Range("F1").Value = "Mau theo Defect Type (to mau o cot Color de doi mau; loai loi moi duoc them tu dong)"
+    ws.Range("F1").Font.Italic = True
+    ws.Columns("A").ColumnWidth = 24
+    ws.Columns("B").ColumnWidth = 12
+    ws.Columns("C").ColumnWidth = 80
+    ws.Columns("D:E").ColumnWidth = 3
+    ws.Columns("F").ColumnWidth = 24
+    ws.Columns("G").ColumnWidth = 14
+End Sub
+
+Private Sub BuildCalcSheet()
+    Dim ws As Worksheet
+    Set ws = DashSheet(SH_CALC)
+    ws.Range("A:D").NumberFormat = "@"        'danh sach dropdown luon la Text
+    'Ten dong tro vao danh sach dropdown (EnsureCache ghi vao DASH_CALC cot A:D)
+    ThisWorkbook.Names.Add Name:="dlModels", RefersTo:="=OFFSET(" & SH_CALC & "!$A$2,0,0,MAX(1,COUNTA(" & SH_CALC & "!$A$2:$A$5000)),1)"
+    ThisWorkbook.Names.Add Name:="dlShifts", RefersTo:="=OFFSET(" & SH_CALC & "!$B$2,0,0,MAX(1,COUNTA(" & SH_CALC & "!$B$2:$B$5000)),1)"
+    ThisWorkbook.Names.Add Name:="dlDefects", RefersTo:="=OFFSET(" & SH_CALC & "!$C$2,0,0,MAX(1,COUNTA(" & SH_CALC & "!$C$2:$C$5000)),1)"
+    ThisWorkbook.Names.Add Name:="dlCells", RefersTo:="=OFFSET(" & SH_CALC & "!$D$2,0,0,MAX(1,COUNTA(" & SH_CALC & "!$D$2:$D$5000)),1)"
+End Sub
+
+'=====================================================================
+' 3. BO CUC DASHBOARD
+'=====================================================================
+Private Sub TitleBar(ByVal ws As Worksheet, ByVal addr As String, ByVal txt As String)
+    With ws.Range(addr)
+        .Interior.Color = RGB(31, 56, 100)
+        .Font.Color = RGB(255, 255, 255)
+        .Font.Bold = True
+        .VerticalAlignment = xlCenter
+    End With
+    ws.Range(addr).Cells(1, 1).Value = txt
+End Sub
+
+Private Sub HeaderRow(ByVal ws As Worksheet, ByVal firstAddr As String, ByVal heads As Variant)
+    Dim i As Long, rg As Range
+    Set rg = ws.Range(firstAddr).Resize(1, UBound(heads) - LBound(heads) + 1)
+    For i = 0 To UBound(heads) - LBound(heads)
+        rg.Cells(1, i + 1).Value = heads(LBound(heads) + i)
+    Next i
+    With rg
+        .Interior.Color = RGB(31, 78, 121)
+        .Font.Color = RGB(255, 255, 255)
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .WrapText = True
+    End With
+End Sub
+
+Private Sub BoxTable(ByVal rg As Range)
+    rg.Interior.Color = RGB(255, 255, 255)
+    With rg.Borders
+        .LineStyle = xlContinuous
+        .Color = RGB(200, 200, 200)
+        .Weight = xlThin
+    End With
+End Sub
+
+Private Sub ListVal(ByVal rg As Range, ByVal listName As String)
+    With rg.Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:="=" & listName
+        .IgnoreBlank = True
+        .InCellDropdown = True
+    End With
+End Sub
+
+Private Function BlockTitle(ByVal b As Long) As String
+    Select Case b
+        Case BLK_TRSHIFT: BlockTitle = "DEFECT TREND BY DATE AND SHIFT"
+        Case BLK_TRDEF: BlockTitle = "DEFECT TREND BY DEFECT TYPE"
+        Case BLK_SUMMARY: BlockTitle = "DEFECT SUMMARY"
+        Case BLK_BYSHIFT: BlockTitle = "DEFECT BY SHIFT"
+        Case BLK_BYMODEL: BlockTitle = "DEFECT BY MODEL"
+        Case BLK_PIE: BlockTitle = "DEFECT RATIO BY DEFECT TYPE"
+        Case BLK_RATE: BlockTitle = "DEFECT RATE PER VEHICLE"
+        Case BLK_COLOR: BlockTitle = "DEFECT RATIO BY PAINT COLOR"
+        Case BLK_MATRIX: BlockTitle = "DEFECT TYPE x MODEL MATRIX"
+        Case BLK_HEAT: BlockTitle = "VEHICLE DEFECT HEATMAP (MAPPING)  -  1 bo loc rieng cho ca vung"
+        Case BLK_DETAIL: BlockTitle = "DEFECT DETAIL"
+    End Select
+End Function
+
+'Thanh loc rieng cua 1 khoi: hang nhan (xam) + hang gia tri (vang)
+Private Sub BuildFilterBar(ByVal ws As Worksheet, ByVal b As Long)
+    Dim lr As Long, c0 As Long, nF As Long, labels As Variant, i As Long, nCols As Long
+    lr = BlockLabelRow(b): c0 = BlockFirstCol(b): nF = BlockFieldCount(b)
+    labels = Array("From date", "To date", "Model", "Shift", "Defect Type", "Cell ID", "Top N")
+
+    ws.Rows(lr).RowHeight = 16
+    ws.Rows(lr + 1).RowHeight = 22
+    With ws.Range(ws.Cells(lr, c0), ws.Cells(lr, c0 + nF - 1))
+        .Interior.Color = RGB(89, 89, 89)
+        .Font.Color = RGB(255, 255, 255)
+        .Font.Bold = True
+        .Font.Size = 9
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+    End With
+    For i = 0 To nF - 1
+        ws.Cells(lr, c0 + i).Value = labels(i)
+    Next i
+    With ws.Range(ws.Cells(lr + 1, c0), ws.Cells(lr + 1, c0 + nF - 1))
+        .Interior.Color = RGB(255, 242, 204)
+        .Font.Bold = True
+        .Font.Size = 10
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Borders.LineStyle = xlContinuous
+        .Borders.Color = RGB(150, 150, 150)
+    End With
+    FilterCell(ws, b, FLD_FROM).NumberFormat = "dd/mm/yyyy"
+    FilterCell(ws, b, FLD_TO).NumberFormat = "dd/mm/yyyy"
+
+    With FilterCell(ws, b, FLD_FROM).Validation
+        .Delete
+        .Add Type:=xlValidateDate, AlertStyle:=xlValidAlertStop, Operator:=xlGreaterEqual, Formula1:="=DATE(2000,1,1)"
+        .ErrorTitle = "From date"
+        .ErrorMessage = "Nhap ngay hop le (dd/mm/yyyy)."
+    End With
+    With FilterCell(ws, b, FLD_TO).Validation
+        .Delete
+        .Add Type:=xlValidateDate, AlertStyle:=xlValidAlertStop, Operator:=xlGreaterEqual, Formula1:="=DATE(2000,1,1)"
+        .ErrorTitle = "To date"
+        .ErrorMessage = "Nhap ngay hop le (dd/mm/yyyy)."
+    End With
+    ListVal FilterCell(ws, b, FLD_MODEL), "dlModels"
+    ListVal FilterCell(ws, b, FLD_SHIFT), "dlShifts"
+    ListVal FilterCell(ws, b, FLD_DEF), "dlDefects"
+    ListVal FilterCell(ws, b, FLD_CELL), "dlCells"
+    If b = BLK_TRDEF Then
+        With FilterCell(ws, b, FLD_TOPN).Validation
+            .Delete
+            .Add Type:=xlValidateWholeNumber, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:="1", Formula2:="10"
+            .ErrorTitle = "Top N"
+            .ErrorMessage = "Nhap so nguyen tu 1 den 10."
+        End With
+    End If
+
+    'Thanh tieu de ngay tren thanh loc (tru khoi KPI: hang tren la tieu de chinh)
+    If b <> BLK_KPI Then
+        If b >= BLK_MATRIX Then nCols = 14 Else nCols = 7
+        TitleBar ws, ws.Range(ws.Cells(lr - 1, IIf(b >= BLK_MATRIX, 1, c0)), ws.Cells(lr - 1, IIf(b >= BLK_MATRIX, 1, c0) + nCols - 1)).Address(False, False), BlockTitle(b)
+    End If
+End Sub
+
+Private Sub BuildDashboardLayout(ByVal ws As Worksheet)
+    Dim c As Variant, fc As FormatCondition, cs As ColorScale, rg As Range, b As Long
+
+    ws.Cells.UnMerge
+    ws.Cells.Clear
+    ws.Cells.Font.Name = "Segoe UI"
+    ws.Cells.Font.Size = 10
+    ws.Cells.Interior.Color = RGB(242, 244, 247)
+    ws.Columns("A:N").ColumnWidth = 12.5
+    ws.Columns("O").ColumnWidth = 3
+    ws.Rows("1:400").RowHeight = 16
+
+    '--- Header ---
+    ws.Rows(1).RowHeight = 34
+    ws.Rows(2).RowHeight = 20
+    ws.Rows(3).RowHeight = 20
+    With ws.Range("A1:N3")
+        .Interior.Color = RGB(16, 37, 66)
+        .Font.Color = RGB(255, 255, 255)
+        .VerticalAlignment = xlCenter
+    End With
+    ws.Range("A1").Value = "PRODUCTION QUALITY DEFECT DASHBOARD"
+    ws.Range("A1").Font.Size = 20
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A2").Value = "Vehicle Defect Analysis - Paint Shop"
+    ws.Range("A2").Font.Size = 11
+    ws.Range("A3").Font.Size = 9
+    ws.Range("A3").Font.Color = RGB(190, 205, 225)
+
+    '--- Thanh loc rieng cua tung khoi ---
+    For b = 1 To BLK_COUNT
+        BuildFilterBar ws, b
+    Next b
+    ws.Range("A6").Value = "Moi bieu do / bang co bo loc RIENG (hang vang tren khoi). Doi bo loc -> chi khoi do tu cap nhat. De trong / All = khong loc. Bam o ngay de hien lich."
+    ws.Range("A6").Font.Italic = True
+    ws.Range("A6").Font.Size = 9
+    ws.Range("A6").Font.Color = RGB(90, 90, 90)
+
+    '--- KPI ---
+    ws.Rows(8).RowHeight = 20
+    ws.Rows(9).RowHeight = 26
+    ws.Rows(10).RowHeight = 26
+    ws.Rows(11).RowHeight = 20
+    For Each c In Array(Array("A", "C", "TOTAL DEFECTS", RGB(31, 78, 121)), Array("D", "G", "AFFECTED VEHICLES", RGB(31, 78, 121)), _
+                        Array("H", "K", "DEFECTS PER VEHICLE", RGB(31, 78, 121)), Array("L", "N", "TOP DEFECT TYPE", RGB(192, 80, 0)))
+        With ws.Range(c(0) & "8:" & c(1) & "8")
+            .Merge
+            .Interior.Color = c(3)
+            .Font.Color = RGB(255, 255, 255)
+            .Font.Bold = True
+            .HorizontalAlignment = xlCenter
+            .VerticalAlignment = xlCenter
+        End With
+        ws.Range(c(0) & "8").Value = c(2)
+        With ws.Range(c(0) & "9:" & c(1) & "10")
+            .Merge
+            .Interior.Color = RGB(255, 255, 255)
+            .Font.Size = 24
+            .Font.Bold = True
+            .Font.Color = RGB(16, 37, 66)
+            .HorizontalAlignment = xlCenter
+            .VerticalAlignment = xlCenter
+        End With
+        With ws.Range(c(0) & "11:" & c(1) & "11")
+            .Merge
+            .Interior.Color = RGB(255, 255, 255)
+            .Font.Size = 9
+            .Font.Color = RGB(90, 90, 90)
+            .HorizontalAlignment = xlCenter
+            .VerticalAlignment = xlCenter
+        End With
+        With ws.Range(c(0) & "8:" & c(1) & "11")
+            .Borders(xlEdgeLeft).LineStyle = xlContinuous
+            .Borders(xlEdgeLeft).Color = RGB(242, 244, 247)
+            .Borders(xlEdgeLeft).Weight = xlThick
+            .Borders(xlEdgeRight).LineStyle = xlContinuous
+            .Borders(xlEdgeRight).Color = RGB(242, 244, 247)
+            .Borders(xlEdgeRight).Weight = xlThick
+        End With
+    Next c
+    ws.Range(KPI1_VAL).NumberFormat = "#,##0"
+    ws.Range(KPI2_VAL).NumberFormat = "#,##0"
+    ws.Range(KPI3_VAL).NumberFormat = "0.00"
+    ws.Range(KPI4_VAL).Font.Size = 18
+
+    '--- Defect Summary ---
+    HeaderRow ws, "A" & ROW_SUM_HDR, Array("Defect Type", "Total Defects", "Percentage", "Affected VIN", "Previous Period Defects", "Change %", "Trend Status")
+    ws.Rows(ROW_SUM_HDR).RowHeight = 32
+    BoxTable ws.Range("A" & ROW_SUM_FIRST & ":G" & (ROW_SUM_FIRST + SUM_MAXROWS - 1))
+    ws.Range("B" & ROW_SUM_FIRST & ":B" & (ROW_SUM_FIRST + SUM_MAXROWS - 1)).NumberFormat = "#,##0"
+    ws.Range("C" & ROW_SUM_FIRST & ":C" & (ROW_SUM_FIRST + SUM_MAXROWS - 1)).NumberFormat = "0.0%"
+    ws.Range("D" & ROW_SUM_FIRST & ":E" & (ROW_SUM_FIRST + SUM_MAXROWS - 1)).NumberFormat = "#,##0"
+    ws.Range("F" & ROW_SUM_FIRST & ":F" & (ROW_SUM_FIRST + SUM_MAXROWS - 1)).NumberFormat = "+0.0%;-0.0%;0.0%"
+    ws.Range("B" & ROW_SUM_FIRST & ":G" & (ROW_SUM_FIRST + SUM_MAXROWS - 1)).HorizontalAlignment = xlCenter
+    With ws.Range("A" & (ROW_SUM_FIRST + SUM_MAXROWS))
+        .Font.Italic = True
+        .Font.Size = 9
+        .Font.Color = RGB(90, 90, 90)
+    End With
+    Set rg = ws.Range("G" & ROW_SUM_FIRST & ":G" & (ROW_SUM_FIRST + SUM_MAXROWS - 1))
+    rg.FormatConditions.Delete
+    Set fc = rg.FormatConditions.Add(Type:=xlCellValue, Operator:=xlEqual, Formula1:="=""Increasing""")
+    fc.Font.Color = RGB(156, 0, 6): fc.Interior.Color = RGB(255, 199, 206)
+    Set fc = rg.FormatConditions.Add(Type:=xlCellValue, Operator:=xlEqual, Formula1:="=""Decreasing""")
+    fc.Font.Color = RGB(0, 97, 0): fc.Interior.Color = RGB(198, 239, 206)
+    Set fc = rg.FormatConditions.Add(Type:=xlCellValue, Operator:=xlEqual, Formula1:="=""Stable""")
+    fc.Font.Color = RGB(64, 64, 64): fc.Interior.Color = RGB(217, 217, 217)
+
+    '--- Ma tran Defect Type x Model ---
+    HeaderRow ws, "A" & ROW_MX_HDR, Array("Defect Type", "", "", "", "", "", "", "", "", "", "", "", "", "Total")
+    BoxTable ws.Range("A" & ROW_MX_FIRST & ":N" & (ROW_MX_FIRST + MX_MAXROWS))
+    ws.Range("B" & ROW_MX_FIRST & ":N" & (ROW_MX_FIRST + MX_MAXROWS)).HorizontalAlignment = xlCenter
+    ws.Range("B" & ROW_MX_FIRST & ":N" & (ROW_MX_FIRST + MX_MAXROWS)).NumberFormat = "#,##0"
+    ws.Range("A" & (ROW_MX_FIRST + MX_MAXROWS) & ":N" & (ROW_MX_FIRST + MX_MAXROWS)).Font.Bold = True
+    ws.Range("N" & ROW_MX_FIRST & ":N" & (ROW_MX_FIRST + MX_MAXROWS)).Font.Bold = True
+    Set rg = ws.Range("B" & ROW_MX_FIRST & ":M" & (ROW_MX_FIRST + MX_MAXROWS - 1))
+    rg.FormatConditions.Delete
+    Set cs = rg.FormatConditions.AddColorScale(3)
+    cs.ColorScaleCriteria(1).Type = xlConditionValueLowestValue
+    cs.ColorScaleCriteria(1).FormatColor.Color = RGB(255, 255, 255)
+    cs.ColorScaleCriteria(2).Type = xlConditionValuePercentile
+    cs.ColorScaleCriteria(2).Value = 50
+    cs.ColorScaleCriteria(2).FormatColor.Color = RGB(255, 217, 102)
+    cs.ColorScaleCriteria(3).Type = xlConditionValueHighestValue
+    cs.ColorScaleCriteria(3).FormatColor.Color = RGB(220, 53, 69)
+
+    '--- Heatmap ---
+    ws.Range("A" & ROW_HM_NOTE).Value = "(Bam REFRESH DASHBOARD de ve heatmap)"
+    ws.Range("A" & ROW_HM_NOTE).Font.Italic = True
+    ws.Range("A" & ROW_HM_NOTE).Font.Color = RGB(90, 90, 90)
+
+    '--- Bang chi tiet ---
+    HeaderRow ws, "A" & ROW_DT_HDR, Array("Production Date", "DateTime", "Shift", "Model", "VIN", "Defect Type", "Qty", _
+                                           "Grid Row", "Grid Column", "Cell ID", "Inspector", "Description")
+    ws.Rows(ROW_DT_HDR).RowHeight = 30
+    With ws.Range("A" & ROW_DT_FIRST & ":N" & (ROW_DT_FIRST + 2000))
+        .Interior.Color = RGB(255, 255, 255)
+        .Borders(xlInsideHorizontal).LineStyle = xlContinuous
+        .Borders(xlInsideHorizontal).Color = RGB(225, 225, 225)
+    End With
+    ws.Range("A" & ROW_DT_FIRST & ":A" & (ROW_DT_FIRST + 5000)).NumberFormat = "dd/mm/yyyy"
+    ws.Range("B" & ROW_DT_FIRST & ":B" & (ROW_DT_FIRST + 5000)).NumberFormat = "dd/mm/yyyy hh:mm:ss"
+    ws.Range("E" & ROW_DT_FIRST & ":E" & (ROW_DT_FIRST + 5000)).NumberFormat = "@"
+    ws.Range("J" & ROW_DT_FIRST & ":J" & (ROW_DT_FIRST + 5000)).NumberFormat = "@"
+    ws.Range("A" & ROW_DT_FIRST & ":D" & (ROW_DT_FIRST + 5000)).HorizontalAlignment = xlCenter
+    ws.Range("G" & ROW_DT_FIRST & ":J" & (ROW_DT_FIRST + 5000)).HorizontalAlignment = xlCenter
+End Sub
+
+Private Sub SetFilterDefaults(ByVal ws As Worksheet)
+    Dim days As Long, b As Long
+    days = CLng(Val(CStr(CfgValue("DefaultDays", 30))))
+    If days < 1 Then days = 30
+    For b = 1 To BLK_COUNT
+        FilterCell(ws, b, FLD_TO).Value = Date
+        FilterCell(ws, b, FLD_FROM).Value = Date - days + 1
+        FilterCell(ws, b, FLD_MODEL).Value = "All"
+        FilterCell(ws, b, FLD_SHIFT).Value = "All"
+        FilterCell(ws, b, FLD_DEF).Value = "All"
+        FilterCell(ws, b, FLD_CELL).Value = "All"
+    Next b
+    FilterCell(ws, BLK_TRDEF, FLD_TOPN).Value = CLng(Val(CStr(CfgValue("TopN", 5))))
+End Sub
+
+'=====================================================================
+' 4. BIEU DO (tao 1 lan) VA NUT BAM
+'=====================================================================
+Private Sub EnsureChart(ByVal ws As Worksheet, ByVal nm As String, ByVal rng As Range, ByVal ctype As Long, ByVal ttl As String)
+    Dim co As ChartObject
+    On Error Resume Next
+    Set co = ws.ChartObjects(nm)
+    On Error GoTo 0
+    If co Is Nothing Then
+        Set co = ws.ChartObjects.Add(rng.Left + 2, rng.Top + 2, rng.Width - 4, rng.Height - 4)
+        co.Name = nm
+        With co.Chart
+            .ChartType = ctype
+            .HasTitle = True
+            .ChartTitle.Text = ttl
+            .ChartTitle.Font.Size = 11
+            .ChartTitle.Font.Bold = True
+            If ctype = xlLine Then
+                .HasLegend = True
+                .Legend.Position = xlLegendPositionBottom
+            Else
+                .HasLegend = False
+            End If
+        End With
+        On Error Resume Next
+        co.Chart.ChartArea.Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+        co.Chart.ChartArea.Format.Line.ForeColor.RGB = RGB(200, 200, 200)
+        co.Chart.ChartArea.Font.Size = 9
+        On Error GoTo 0
+    Else
+        co.Left = rng.Left + 2: co.Top = rng.Top + 2
+        co.Width = rng.Width - 4: co.Height = rng.Height - 4
+    End If
+    co.Placement = xlMoveAndSize
+End Sub
+
+Private Sub CreateCharts(ByVal ws As Worksheet)
+    EnsureChart ws, "chtTrendShift", ws.Range(RNG_TRSHIFT), xlLine, "DEFECT TREND BY DATE AND SHIFT"
+    EnsureChart ws, "chtTrendDefect", ws.Range(RNG_TRDEF), xlLine, "DEFECT TREND BY DEFECT TYPE"
+    EnsureChart ws, "chtByShift", ws.Range(RNG_BYSHIFT), xlColumnClustered, "DEFECT BY SHIFT"
+    EnsureChart ws, "chtByModel", ws.Range(RNG_BYMODEL), xlBarClustered, "DEFECT BY MODEL"
+    DeleteLegacyChart ws, "chtTop3"
+    CreatePieChart ws
+    CreateRateChart ws
+    CreateColorChart ws
+End Sub
+
+Private Sub DashButton(ByVal ws As Worksheet, ByVal shpName As String, ByVal caption As String, _
+                       ByVal rng As Range, ByVal clr As Long, ByVal macroName As String)
+    Dim s As Shape
+    On Error Resume Next
+    ws.Shapes(shpName).Delete
+    On Error GoTo 0
+    Set s = ws.Shapes.AddShape(msoShapeRoundedRectangle, rng.Left + 3, rng.Top + 4, rng.Width - 6, rng.Height - 8)
+    With s
+        .Name = shpName
+        .Fill.ForeColor.RGB = clr
+        .Line.Visible = msoFalse
+        .OnAction = macroName
+        .Placement = xlFreeFloating
+        With .TextFrame2.TextRange
+            .Text = caption
+            .Font.Size = 10
+            .Font.Bold = msoTrue
+            .Font.Fill.ForeColor.RGB = RGB(255, 255, 255)
+        End With
+    End With
+End Sub
+
+Private Sub AddDashButtons(ByVal ws As Worksheet)
+    DashButton ws, "BTN_DASH_REFRESH", "REFRESH DASHBOARD", ws.Range("H1:I2"), RGB(0, 140, 70), "modDashboard.RefreshDashboard"
+    DashButton ws, "BTN_DASH_RESET", "RESET FILTERS", ws.Range("J1:K2"), RGB(200, 120, 0), "modDashboard.ResetDashboardFilters"
+    DashButton ws, "BTN_DASH_PDF", "EXPORT TO PDF", ws.Range("L1:M2"), RGB(31, 120, 180), "modDashboard.ExportDashboardPDF"
+End Sub
+
+'=====================================================================
+' LICH CHON NGAY cho moi o From date / To date (Shape tren sheet, KHONG dung UserForm)
+' Bam vao o From hoac To cua BAT KY khoi nao -> hien lich ngay duoi o do; chon ngay -> ghi vao o, chi khoi do tu cap nhat.
+'=====================================================================
+Public Sub DashCalOnSelection(ByVal Target As Range)
+    Dim ws As Worksheet, b As Long, f As Long, c As Range
+    On Error Resume Next
+    Set ws = Target.Worksheet
+    If Target.Cells.Count > 1 Then
+        DashCalHide ws
+        Exit Sub
+    End If
+    For b = 1 To BLK_COUNT
+        For f = FLD_FROM To FLD_TO
+            Set c = FilterCell(ws, b, f)
+            If c.Address = Target.Address Then
+                DashCalShow ws, c
+                Exit Sub
+            End If
+        Next f
+    Next b
+    DashCalHide ws
+End Sub
+
+Public Sub DashCalHide(ByVal ws As Worksheet)
+    Dim s As Shape
+    On Error Resume Next
+    If Not DashCalShapeExists(ws, "CAL_BG") Then Exit Sub
+    If ws.Shapes("CAL_BG").Visible = msoFalse Then Exit Sub
+    For Each s In ws.Shapes
+        If Left$(s.Name, 4) = "CAL_" Then s.Visible = msoFalse
+    Next s
+End Sub
+
+Private Function DashCalShapeExists(ByVal ws As Worksheet, ByVal nm As String) As Boolean
+    Dim s As Shape
+    On Error Resume Next
+    Set s = ws.Shapes(nm)
+    DashCalShapeExists = Not s Is Nothing
+End Function
+
+Private Sub DashCalShow(ByVal ws As Worksheet, ByVal cell As Range)
+    Dim v As Variant, L As Single, T As Single, i As Long, prevSU As Boolean, wMax As Single
+    prevSU = Application.ScreenUpdating
+    Application.ScreenUpdating = False
+    mDcTarget = cell.Address(False, False)
+    v = cell.Value
+    If IsDate(v) Then
+        mDcYear = Year(CDate(v)): mDcMonth = Month(CDate(v))
+    Else
+        mDcYear = Year(Date): mDcMonth = Month(Date)
+    End If
+    DashCalBuild ws
+    L = cell.Left
+    T = cell.Top + cell.Height + 1                      'lich hien ngay duoi o dang chon
+    wMax = ws.Range("O1").Left
+    If L + 7 * 26 + 10 > wMax Then L = wMax - (7 * 26 + 10)
+    DashCalLayout ws, L, T
+    ws.Shapes("CAL_BG").Visible = msoTrue
+    ws.Shapes("CAL_TITLE").Visible = msoTrue
+    ws.Shapes("CAL_PREV").Visible = msoTrue
+    ws.Shapes("CAL_NEXT").Visible = msoTrue
+    ws.Shapes("CAL_TODAY").Visible = msoTrue
+    For i = 1 To 7
+        ws.Shapes("CAL_W" & i).Visible = msoTrue
+    Next i
+    DashCalDraw ws
+    Application.ScreenUpdating = prevSU
+End Sub
+
+Private Function DashCalBox(ByVal ws As Worksheet, ByVal nm As String, ByVal txt As String, _
+                            ByVal fillClr As Long, ByVal fontClr As Long, ByVal sz As Single, _
+                            ByVal isBold As Boolean, ByVal macroName As String) As Shape
+    Dim s As Shape
+    Set s = ws.Shapes.AddShape(msoShapeRectangle, 0, 0, 26, 20)
+    With s
+        .Name = nm
+        .Fill.ForeColor.RGB = fillClr
+        .Line.Visible = msoFalse
+        .Placement = xlFreeFloating
+        .OnAction = macroName
+        With .TextFrame2
+            .MarginLeft = 0: .MarginRight = 0: .MarginTop = 0: .MarginBottom = 0
+            .VerticalAnchor = msoAnchorMiddle
+            .WordWrap = msoFalse
+            With .TextRange
+                .Text = txt
+                .Font.Size = sz
+                .Font.Bold = IIf(isBold, msoTrue, msoFalse)
+                .Font.Fill.ForeColor.RGB = fontClr
+                .ParagraphFormat.Alignment = msoAlignCenter
+            End With
+        End With
+    End With
+    Set DashCalBox = s
+End Function
+
+Private Sub DashCalBuild(ByVal ws As Worksheet)
+    Dim s As Shape, i As Long, heads As Variant
+    If DashCalShapeExists(ws, "CAL_BG") Then Exit Sub
+    heads = Array("T2", "T3", "T4", "T5", "T6", "T7", "CN")
+    Set s = DashCalBox(ws, "CAL_BG", "", RGB(255, 255, 255), RGB(0, 0, 0), 9, False, "DashCalNoop")
+    s.Line.Visible = msoTrue
+    s.Line.ForeColor.RGB = RGB(31, 56, 100)
+    s.Line.Weight = 1.5
+    DashCalBox ws, "CAL_PREV", "<", RGB(31, 78, 121), RGB(255, 255, 255), 11, True, "DashCalPrev"
+    DashCalBox ws, "CAL_NEXT", ">", RGB(31, 78, 121), RGB(255, 255, 255), 11, True, "DashCalNext"
+    DashCalBox ws, "CAL_TITLE", "", RGB(255, 255, 255), RGB(16, 37, 66), 11, True, "DashCalNoop"
+    For i = 1 To 7
+        DashCalBox ws, "CAL_W" & i, CStr(heads(i - 1)), RGB(242, 244, 247), IIf(i = 7, RGB(192, 0, 0), RGB(64, 64, 64)), 9, True, "DashCalNoop"
+    Next i
+    For i = 1 To 42
+        DashCalBox ws, "CAL_D" & i, "", RGB(255, 255, 255), RGB(0, 0, 0), 10, False, "DashCalPick"
+    Next i
+    DashCalBox ws, "CAL_TODAY", "Hom nay", RGB(255, 242, 204), RGB(16, 37, 66), 10, True, "DashCalToday"
+End Sub
+
+Private Sub DashCalLayout(ByVal ws As Worksheet, ByVal L As Single, ByVal T As Single)
+    Dim i As Long, totalW As Single
+    Const CW As Single = 26
+    Const CH As Single = 20
+    totalW = 7 * CW + 10
+    With ws.Shapes("CAL_BG")
+        .Left = L: .Top = T: .Width = totalW: .Height = 196
+    End With
+    With ws.Shapes("CAL_PREV")
+        .Left = L + 5: .Top = T + 4: .Width = CW: .Height = 20
+    End With
+    With ws.Shapes("CAL_NEXT")
+        .Left = L + 5 + 6 * CW: .Top = T + 4: .Width = CW: .Height = 20
+    End With
+    With ws.Shapes("CAL_TITLE")
+        .Left = L + 5 + CW: .Top = T + 4: .Width = 5 * CW: .Height = 20
+    End With
+    For i = 1 To 7
+        With ws.Shapes("CAL_W" & i)
+            .Left = L + 5 + (i - 1) * CW: .Top = T + 26: .Width = CW: .Height = 16
+        End With
+    Next i
+    For i = 1 To 42
+        With ws.Shapes("CAL_D" & i)
+            .Left = L + 5 + ((i - 1) Mod 7) * CW
+            .Top = T + 44 + ((i - 1) \ 7) * CH
+            .Width = CW: .Height = CH
+        End With
+    Next i
+    With ws.Shapes("CAL_TODAY")
+        .Left = L + 5: .Top = T + 44 + 6 * CH + 4: .Width = totalW - 10: .Height = 20
+    End With
+    On Error Resume Next
+    ws.Shapes("CAL_BG").ZOrder msoBringToFront           'lich nam tren bieu do
+    For i = 1 To 7
+        ws.Shapes("CAL_W" & i).ZOrder msoBringToFront
+    Next i
+    ws.Shapes("CAL_PREV").ZOrder msoBringToFront
+    ws.Shapes("CAL_NEXT").ZOrder msoBringToFront
+    ws.Shapes("CAL_TITLE").ZOrder msoBringToFront
+    For i = 1 To 42
+        ws.Shapes("CAL_D" & i).ZOrder msoBringToFront
+    Next i
+    ws.Shapes("CAL_TODAY").ZOrder msoBringToFront
+    On Error GoTo 0
+End Sub
+
+Private Sub DashCalDraw(ByVal ws As Worksheet)
+    Dim firstDay As Date, offset As Long, daysIn As Long, i As Long, d As Long
+    Dim dd As Date, sel As Date, s As Shape, v As Variant
+    firstDay = DateSerial(mDcYear, mDcMonth, 1)
+    offset = Weekday(firstDay, vbMonday) - 1
+    daysIn = Day(DateSerial(mDcYear, mDcMonth + 1, 0))
+    ws.Shapes("CAL_TITLE").TextFrame2.TextRange.Text = "Thang " & mDcMonth & "/" & mDcYear
+    v = ws.Range(mDcTarget).Value
+    If IsDate(v) Then sel = CDate(v) Else sel = 0
+    For i = 1 To 42
+        d = i - offset
+        Set s = ws.Shapes("CAL_D" & i)
+        If d >= 1 And d <= daysIn Then
+            dd = DateSerial(mDcYear, mDcMonth, d)
+            s.TextFrame2.TextRange.Text = CStr(d)
+            s.Fill.ForeColor.RGB = RGB(255, 255, 255)
+            s.TextFrame2.TextRange.Font.Fill.ForeColor.RGB = IIf(((i - 1) Mod 7) = 6, RGB(192, 0, 0), RGB(0, 0, 0))
+            If dd = Date Then s.Fill.ForeColor.RGB = RGB(255, 230, 153)
+            If sel <> 0 And dd = sel Then
+                s.Fill.ForeColor.RGB = RGB(31, 78, 121)
+                s.TextFrame2.TextRange.Font.Fill.ForeColor.RGB = RGB(255, 255, 255)
+            End If
+            s.Visible = msoTrue
+        Else
+            s.Visible = msoFalse
+        End If
+    Next i
+End Sub
+
+Public Sub DashCalNoop()
+    'chi de Shape khong bi chon khi bam vao
+End Sub
+
+Public Sub DashCalPrev()
+    mDcMonth = mDcMonth - 1
+    If mDcMonth < 1 Then
+        mDcMonth = 12
+        mDcYear = mDcYear - 1
+    End If
+    DashCalDraw ActiveSheet
+End Sub
+
+Public Sub DashCalNext()
+    mDcMonth = mDcMonth + 1
+    If mDcMonth > 12 Then
+        mDcMonth = 1
+        mDcYear = mDcYear + 1
+    End If
+    DashCalDraw ActiveSheet
+End Sub
+
+Public Sub DashCalPick()
+    Dim ws As Worksheet, nm As String, d As Long
+    If Len(mDcTarget) = 0 Then Exit Sub
+    Set ws = ActiveSheet
+    nm = CStr(Application.Caller)
+    d = CLng(ws.Shapes(nm).TextFrame2.TextRange.Text)
+    DashCalCommit ws, DateSerial(mDcYear, mDcMonth, d)
+End Sub
+
+Public Sub DashCalToday()
+    If Len(mDcTarget) = 0 Then Exit Sub
+    DashCalCommit ActiveSheet, Date
+End Sub
+
+Private Sub DashCalCommit(ByVal ws As Worksheet, ByVal dt As Date)
+    DashCalHide ws
+    ws.Range(mDcTarget).Value = dt          'kich hoat Worksheet_Change -> chi cap nhat khoi chua o nay
+    ws.Range("A7").Select                   'de lan sau bam lai vao o ngay van hien lich
+End Sub
+<<<<<<<<<<<<<<<<<<<<<<<<<<< HET CODE KHOI 4/5 <<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+====================================================================================================
+KHOI 5/5: Sheet8 (sheet Dashboard)
+====================================================================================================
+>>>>>>>>>>>>>>>>>>>>>>>>>>> BAT DAU CODE KHOI 5/5 >>>>>>>>>>>>>>>>>>>>>>>>>>>
+Option Explicit
+Private Sub Worksheet_Change(ByVal Target As Range)
+    'Doi bo loc cua khoi nao -> chi cap nhat khoi do
+    On Error GoTo EH
+    UpdateBlocksFromChange Target
+    Exit Sub
+EH:
+    Application.EnableEvents = True
+End Sub
+
+Private Sub Worksheet_Activate()
+    On Error Resume Next
+    DashboardOnActivate
+End Sub
+
+Private Sub Worksheet_SelectionChange(ByVal Target As Range)
+    On Error Resume Next
+    DashCalOnSelection Target
+End Sub
+
+Private Sub Worksheet_Deactivate()
+    On Error Resume Next
+    DashCalHide Me
+End Sub
+<<<<<<<<<<<<<<<<<<<<<<<<<<< HET CODE KHOI 5/5 <<<<<<<<<<<<<<<<<<<<<<<<<<<
+
